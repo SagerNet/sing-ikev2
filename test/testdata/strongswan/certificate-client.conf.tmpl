@@ -1,0 +1,34 @@
+connections {
+   interop-client {
+      version = 2
+      remote_addrs = {{.RemoteAddress}}
+      vips = 0.0.0.0
+      encap = yes
+      mobike = no
+      send_certreq = yes
+      send_cert = always
+      proposals = aes128gcm16-prfsha256-modp2048,aes128-sha256-modp2048
+
+      local {
+         auth = pubkey
+         id = client.test
+         certs = client-cert.pem
+      }
+      remote {
+         auth = pubkey
+         id = server.test
+         cacerts = root-ca.pem
+      }
+      children {
+         interop {
+            local_ts = dynamic
+            remote_ts = {{.RemoteTrafficSelector}}
+            mode = tunnel
+            esp_proposals = aes128gcm16,aes128-sha256
+            start_action = none
+            close_action = none
+            dpd_action = clear
+         }
+      }
+   }
+}

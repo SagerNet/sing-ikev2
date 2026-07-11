@@ -1,0 +1,44 @@
+connections {
+   interop-server {
+      version = 2
+      local_addrs = 0.0.0.0
+      pools = interop
+      encap = yes
+      mobike = no
+      proposals = chacha20poly1305-prfsha256-modp2048
+
+      local {
+         auth = psk
+         id = server.test
+      }
+      remote {
+         auth = psk
+         id = client.test
+      }
+      children {
+         interop {
+            local_ts = {{.LocalTrafficSelector}}
+            remote_ts = dynamic
+            mode = tunnel
+            esp_proposals = chacha20poly1305
+            start_action = none
+            close_action = none
+            dpd_action = clear
+         }
+      }
+   }
+}
+
+pools {
+   interop {
+      addrs = {{.AddressPool}}
+   }
+}
+
+secrets {
+   ike-interop {
+      id-client = client.test
+      id-server = server.test
+      secret = "{{.PresharedKey}}"
+   }
+}

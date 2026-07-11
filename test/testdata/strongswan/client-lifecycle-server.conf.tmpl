@@ -1,0 +1,51 @@
+connections {
+   interop-server {
+      version = 2
+      local_addrs = 0.0.0.0
+      pools = interop
+      encap = yes
+      mobike = {{if .MOBIKE}}yes{{else}}no{{end}}
+      unique = {{if .Unique}}{{.Unique}}{{else}}no{{end}}
+      rekey_time = 0s
+      reauth_time = 0s
+      dpd_delay = 0s
+      proposals = {{if .KeyExchange}}{{.KeyExchange}}{{else}}aes128gcm16-prfsha256-modp2048{{end}}
+
+      local {
+         auth = psk
+         id = server.test
+      }
+      remote {
+         auth = psk
+         id = {{if .ClientID}}{{.ClientID}}{{else}}client.test{{end}}
+      }
+      children {
+         interop {
+            local_ts = {{.LocalTrafficSelector}}
+            remote_ts = dynamic
+            mode = tunnel
+            rekey_time = 0s
+            life_time = 60s
+            rand_time = 0s
+            esp_proposals = {{if .ESPProposal}}{{.ESPProposal}}{{else}}aes128gcm16{{end}}
+            start_action = none
+            close_action = none
+            dpd_action = clear
+         }
+      }
+   }
+}
+
+pools {
+   interop {
+      addrs = {{.AddressPool}}
+   }
+}
+
+secrets {
+   ike-interop {
+      id-client = {{if .ClientID}}{{.ClientID}}{{else}}client.test{{end}}
+      id-server = server.test
+      secret = "{{.PresharedKey}}"
+   }
+}
