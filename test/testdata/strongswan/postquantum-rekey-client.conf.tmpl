@@ -1,0 +1,43 @@
+connections {
+   interop-client {
+      version = 2
+      remote_addrs = {{.RemoteAddress}}
+      vips = 0.0.0.0
+      encap = yes
+      mobike = no
+      proposals = aes128gcm16-prfsha256-curve25519-{{.KeyExchange}}
+      rekey_time = 0
+      reauth_time = 0
+      dpd_delay = 0
+
+      local {
+         auth = psk
+         id = client.test
+      }
+      remote {
+         auth = psk
+         id = server.test
+      }
+      children {
+         interop {
+            local_ts = dynamic
+            remote_ts = {{.RemoteTrafficSelector}}
+            mode = tunnel
+            esp_proposals = {{.ESPProposal}}
+            start_action = none
+            close_action = none
+            dpd_action = clear
+            rekey_time = 0
+            life_time = 0
+         }
+      }
+   }
+}
+
+secrets {
+   ike-interop {
+      id-client = client.test
+      id-server = server.test
+      secret = "{{.PresharedKey}}"
+   }
+}

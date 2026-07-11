@@ -1,0 +1,26 @@
+conn interop
+	keyexchange=ikev2
+	authby=secret
+	auto=add
+	type=tunnel
+	hostaddrfamily=ipv4
+
+	left=%defaultroute
+	leftid=@client.test
+	leftsubnet=0.0.0.0/0
+	leftmodecfgclient=yes
+
+	right={{.RemoteAddress}}
+	rightid=@server.test
+	rightsubnet={{.RemoteTrafficSelector}}
+
+	narrowing=yes
+	encapsulation=yes
+	mobike=no
+	pfs=no
+	esn=no
+	dpddelay=0
+	retransmit-timeout=20s
+
+	ike=aes_gcm_16_256+aes_gcm_16_128-sha2_256+sha2_384+sha2_512-dh31+dh20+dh19+dh14,aes256+aes128-sha2_256+sha2_384+sha2_512-dh31+dh20+dh19+dh14
+	esp=aes_gcm_16_256+aes_gcm_16_128,aes256+aes128-sha2_256+sha2_384+sha2_512

@@ -1,0 +1,40 @@
+connections {
+   interop-client {
+      version = 2
+      remote_addrs = {{.RemoteAddress}}
+      vips = 0.0.0.0
+      encap = yes
+      mobike = no
+      send_certreq = yes
+	      proposals = aes128-sha256-prfsha256-modp2048
+
+      local {
+         auth = eap
+         id = client.test
+         eap_id = {{.EAPUsername}}
+      }
+      remote {
+         auth = pubkey
+         id = server.test
+         cacerts = root-ca.pem
+      }
+      children {
+         interop {
+            local_ts = dynamic
+            remote_ts = {{.RemoteTrafficSelector}}
+            mode = tunnel
+	            esp_proposals = aes128-sha256
+            start_action = none
+            close_action = none
+            dpd_action = clear
+         }
+      }
+   }
+}
+
+secrets {
+   eap-interop {
+      id = {{.EAPUsername}}
+      secret = "{{.EAPPassword}}"
+   }
+}

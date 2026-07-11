@@ -1,0 +1,38 @@
+connections {
+   interop-server {
+      version = 2
+      local_addrs = 0.0.0.0
+      pools = interop
+      encap = yes
+      mobike = no
+      proposals = aes128-sha256-prfsha256-modp2048
+
+      local {
+         auth = pubkey
+         id = server.test
+         certs = server-cert.pem
+      }
+      remote {
+         auth = pubkey
+         id = client.test
+         cacerts = root-ca.pem
+      }
+      children {
+         interop {
+            local_ts = {{.LocalTrafficSelector}}
+            remote_ts = dynamic
+            mode = tunnel
+            esp_proposals = aes128-sha256
+            start_action = none
+            close_action = none
+            dpd_action = clear
+         }
+      }
+   }
+}
+
+pools {
+   interop {
+      addrs = {{.AddressPool}}
+   }
+}
