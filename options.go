@@ -212,6 +212,7 @@ type ServerOptions struct {
 	PostQuantum            PostQuantumKeyExchangeMode
 	MTU                    uint32
 	AddressPools           []netip.Prefix
+	UserAddressPools       map[string][]netip.Prefix
 	LocalAddress           []netip.Prefix
 	Routes                 []netip.Prefix
 	DNS                    []netip.Addr

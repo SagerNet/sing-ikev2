@@ -72,7 +72,7 @@ func NewServer(options ServerOptions) (*Server, error) {
 	if err != nil {
 		return nil, E.Cause(err, "validate timing options")
 	}
-	pool, err := newServerIPPool(options.AddressPools, options.LocalAddress)
+	pool, err := newServerIPPool(options.AddressPools, options.LocalAddress, options.UserAddressPools)
 	if err != nil {
 		return nil, err
 	}

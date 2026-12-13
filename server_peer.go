@@ -230,7 +230,7 @@ func (p *serverPeer) handshake(request *responderInitRequest, path ikePath) (*pe
 		}
 		if authorization != nil {
 			var addresses []netip.Prefix
-			addresses, err = s.pool.acquire(authorization.requested)
+			addresses, err = s.pool.acquire(authorization.username, authorization.requested)
 			if err == nil {
 				p.addresses = addresses
 				session, err = p.establish(h, *authorization)
