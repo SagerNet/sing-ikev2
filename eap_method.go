@@ -119,7 +119,7 @@ type eapServerMethod interface {
 	process(response *eapPacket) (eapServerResult, error)
 	reject() (eapServerResult, error)
 	masterSessionKey() []byte
-	authenticatedIdentity() string
+	authenticatedIdentity() (identity, username string)
 }
 
 type eapServerMethodConstructor struct {

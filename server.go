@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/logger"
@@ -27,7 +28,7 @@ type Server struct {
 	routes          serverRouteRegistry
 	sessions        serverSessionRegistry
 	cookies         cookieSecret
-	incoming        dataPacketQueue
+	incoming        dataPacketQueue[ServerDataBuffer]
 	lifecycleAccess sync.Mutex
 	closed          bool
 	started         atomic.Bool
@@ -87,7 +88,7 @@ func NewServer(options ServerOptions) (*Server, error) {
 		pool:            pool,
 		routes:          serverRouteRegistry{routes: make(map[netip.Addr]serverRoute)},
 		sessions:        serverSessionRegistry{identities: make(map[string][]*serverPeer)},
-		incoming:        make(dataPacketQueue, dataPacketQueueSize),
+		incoming:        make(dataPacketQueue[ServerDataBuffer], dataPacketQueueSize),
 		frontHeadroom:   frontHeadroom,
 		rearHeadroom:    rearHeadroom,
 		ikeSPIs:         make(map[uint64]*serverPeer),
@@ -144,7 +145,22 @@ func (s *Server) Contains(address netip.Addr) bool {
 	return s.pool.contains(address)
 }
 
+type ServerDataBuffer struct {
+	*buf.Buffer
+	Username string
+}
+
 func (s *Server) ReadDataPackets(ctx context.Context) ([]*buf.Buffer, error) {
+	packets, err := s.ReadDataPacketsWithUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return common.Map(packets, func(packet ServerDataBuffer) *buf.Buffer {
+		return packet.Buffer
+	}), nil
+}
+
+func (s *Server) ReadDataPacketsWithUsers(ctx context.Context) ([]ServerDataBuffer, error) {
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()

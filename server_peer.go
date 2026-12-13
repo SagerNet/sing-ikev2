@@ -24,6 +24,7 @@ type serverPeer struct {
 	closed    bool
 	waiters   []func()
 	identity  string
+	username  string
 	addresses []netip.Prefix
 	queue     OutboundQueue
 }
@@ -290,6 +291,7 @@ func (p *serverPeer) establish(h *responderHandshake, authorization responderAut
 		return nil, err
 	}
 	p.identity = authorization.identity
+	p.username = authorization.username
 	p.queue = s.options.NewOutboundQueue(func(buffers []*buf.Buffer) {
 		rejected, _ := session.writePackets(buffers)
 		if len(rejected) > 0 && s.ctx.Err() == nil {

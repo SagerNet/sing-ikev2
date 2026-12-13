@@ -192,8 +192,8 @@ func (s *eapTLSServer) masterSessionKey() []byte {
 	return s.key[:]
 }
 
-func (s *eapTLSServer) authenticatedIdentity() string {
-	return "eap-tls:" + s.peerIdentity
+func (s *eapTLSServer) authenticatedIdentity() (identity, username string) {
+	return "eap-tls:" + s.peerIdentity, ""
 }
 
 func (s *eapTLSServer) Close() error {

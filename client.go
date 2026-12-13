@@ -35,7 +35,7 @@ type Client struct {
 	readOptions   pathReadOptions
 	frontHeadroom int
 	rearHeadroom  int
-	incoming      dataPacketQueue
+	incoming      dataPacketQueue[*buf.Buffer]
 	events        clientEventQueue
 	closeOnce     sync.Once
 	closedSignal  chan struct{}
@@ -112,7 +112,7 @@ func NewClient(options ClientOptions) (*Client, error) {
 		readOptions:   pathReadOptions{incomingHeadroom: options.IncomingPacketHeadroom, mtu: options.MTU},
 		frontHeadroom: frontHeadroom,
 		rearHeadroom:  rearHeadroom,
-		incoming:      make(dataPacketQueue, dataPacketQueueSize),
+		incoming:      make(dataPacketQueue[*buf.Buffer], dataPacketQueueSize),
 		closedSignal:  make(chan struct{}),
 		events: clientEventQueue{
 			wake: make(chan struct{}, 1),

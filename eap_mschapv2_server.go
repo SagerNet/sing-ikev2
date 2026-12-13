@@ -191,8 +191,8 @@ func (s *eapMSCHAPv2Server) masterSessionKey() []byte {
 	return s.pendingMSK[:]
 }
 
-func (s *eapMSCHAPv2Server) authenticatedIdentity() string {
-	return "eap-mschapv2:" + s.username
+func (s *eapMSCHAPv2Server) authenticatedIdentity() (identity, username string) {
+	return "eap-mschapv2:" + s.username, s.username
 }
 
 func randomNonzeroEAPIdentifier() uint8 {
