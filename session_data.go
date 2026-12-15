@@ -15,9 +15,9 @@ const (
 	handshakeInboxLimit = 64
 )
 
-type dataPacketQueue[T interface{ Release() }] chan T
+type dataPacketQueue chan *buf.Buffer
 
-func (q dataPacketQueue[T]) push(buffer T) {
+func (q dataPacketQueue) push(buffer *buf.Buffer) {
 	select {
 	case q <- buffer:
 	default:
@@ -25,8 +25,8 @@ func (q dataPacketQueue[T]) push(buffer T) {
 	}
 }
 
-func (q dataPacketQueue[T]) batch(first T) []T {
-	buffers := make([]T, 1, min(1+len(q), dataPacketReadBatch))
+func (q dataPacketQueue) batch(first *buf.Buffer) []*buf.Buffer {
+	buffers := make([]*buf.Buffer, 1, min(1+len(q), dataPacketReadBatch))
 	buffers[0] = first
 	for len(buffers) < dataPacketReadBatch {
 		select {
@@ -39,7 +39,7 @@ func (q dataPacketQueue[T]) batch(first T) []T {
 	return buffers
 }
 
-func (q dataPacketQueue[T]) drain() {
+func (q dataPacketQueue) drain() {
 	for {
 		select {
 		case buffer := <-q:

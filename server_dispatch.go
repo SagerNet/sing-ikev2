@@ -126,7 +126,7 @@ func (s *Server) receiveESP(ref pathRef, buffer *buf.Buffer) {
 	}
 	bindServerTCPPath(ref, peer)
 	if session.openESP(ref, buffer) {
-		s.incoming.push(ServerDataBuffer{Buffer: buffer, Username: peer.username})
+		s.incoming.push(buffer)
 	}
 }
 
