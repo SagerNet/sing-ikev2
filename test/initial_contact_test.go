@@ -137,7 +137,7 @@ func exerciseStrongSwanClientTunnel(
 	if err != nil {
 		t.Fatalf("read inner echo request: %v", err)
 	}
-	request, _, _, err := parseICMPEchoPacket(dataPacket)
+	request, err := parseICMPEchoPacket(dataPacket)
 	if err != nil {
 		t.Fatalf("parse inner echo request: %v", err)
 	}

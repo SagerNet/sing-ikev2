@@ -214,7 +214,7 @@ func testServerAddressPoolAndMTU(t *testing.T, clientMTU uint32, serverMTU uint3
 	if err != nil {
 		t.Fatalf("read server packet: %v", err)
 	}
-	echoServer, _, _, err := parseICMPEchoPacket(receivedServer)
+	echoServer, err := parseICMPEchoPacket(receivedServer)
 	if err != nil || echoServer.sequence != 2 || len(receivedServer) != int(clientMTU) {
 		t.Fatalf("expected sequence 2 packet of %d bytes, got seq=%d len=%d err=%v", clientMTU, echoServer.sequence, len(receivedServer), err)
 	}
@@ -234,7 +234,7 @@ func testServerAddressPoolAndMTU(t *testing.T, clientMTU uint32, serverMTU uint3
 	if err != nil {
 		t.Fatalf("read client packet: %v", err)
 	}
-	echoClient, _, _, err := parseICMPEchoPacket(receivedClient)
+	echoClient, err := parseICMPEchoPacket(receivedClient)
 	if err != nil || echoClient.sequence != 4 || len(receivedClient) != int(serverMTU) {
 		t.Fatalf("expected sequence 4 packet of %d bytes, got seq=%d len=%d err=%v", serverMTU, echoClient.sequence, len(receivedClient), err)
 	}

@@ -163,8 +163,8 @@ func (s *Server) RouteOutbound(packet []byte) OutboundQueue {
 	if s.ctx.Err() != nil || !s.started.Load() {
 		return nil
 	}
-	_, destination, err := sourceAndDestinationFromIPPacket(packet)
-	if err != nil {
+	_, destination := outboundIPAddresses(packet)
+	if !destination.IsValid() {
 		return nil
 	}
 	route := s.routes.lookup(destination)
@@ -210,8 +210,8 @@ func (s *Server) WriteDataPacketBuffersByDestination(buffers []*buf.Buffer) ([]R
 	}
 	for _, buffer := range buffers {
 		packet := buffer.Bytes()
-		source, destination, err := sourceAndDestinationFromIPPacket(packet)
-		if err != nil {
+		source, destination := outboundIPAddresses(packet)
+		if !destination.IsValid() {
 			buffer.Release()
 			continue
 		}

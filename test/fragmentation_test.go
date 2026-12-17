@@ -707,7 +707,7 @@ func exerciseFragmentationInnerTraffic(
 	if readError != nil {
 		t.Fatalf("read fragmented tunnel echo request: %v", readError)
 	}
-	request, _, _, parseError := parseICMPEchoPacket(dataPacket)
+	request, parseError := parseICMPEchoPacket(dataPacket)
 	if parseError != nil {
 		t.Fatalf("parse fragmented tunnel echo request: %v", parseError)
 	}

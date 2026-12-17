@@ -176,7 +176,7 @@ func TestClientProxiedDomainDialing(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read proxied data buffer at server: %v", err)
 			}
-			if parsed, _, _, parseErr := parseICMPEchoPacket(received); parseErr != nil || parsed.sequence != 11 {
+			if parsed, parseErr := parseICMPEchoPacket(received); parseErr != nil || parsed.sequence != 11 {
 				t.Fatalf("unexpected proxied data buffer at server: seq=%d err=%v", parsed.sequence, parseErr)
 			}
 

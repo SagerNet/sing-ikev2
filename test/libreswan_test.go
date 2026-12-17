@@ -91,7 +91,7 @@ func testLibreswanClientToServer(t *testing.T, network ikev2.Transport) {
 	if err != nil {
 		t.Fatalf("read server inner packet: %v", err)
 	}
-	request, _, _, err := parseICMPEchoPacket(dataPacket)
+	request, err := parseICMPEchoPacket(dataPacket)
 	if err != nil {
 		t.Fatalf("parse Libreswan ICMP echo request: %v", err)
 	}

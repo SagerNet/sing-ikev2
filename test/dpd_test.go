@@ -390,7 +390,7 @@ func exerciseDPDInnerTraffic(
 	if readError != nil {
 		t.Fatalf("read DPD tunnel echo request: %v", readError)
 	}
-	request, _, _, parseError := parseICMPEchoPacket(dataPacket)
+	request, parseError := parseICMPEchoPacket(dataPacket)
 	if parseError != nil {
 		t.Fatalf("parse DPD tunnel echo request: %v", parseError)
 	}

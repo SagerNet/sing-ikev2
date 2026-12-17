@@ -3,7 +3,6 @@ package test
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"net/netip"
 	"runtime"
 	"sync"
@@ -12,6 +11,7 @@ import (
 	"weak"
 
 	ikev2 "github.com/sagernet/sing-ikev2"
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	"github.com/sagernet/sing/common/buf"
 	E "github.com/sagernet/sing/common/exceptions"
 )
@@ -132,19 +132,13 @@ func writeClientDataPackets(client *ikev2.Client, packets [][]byte) error {
 }
 
 func serverRouteExists(server *ikev2.Server, destination netip.Addr) bool {
-	var probe []byte
 	if destination.Is4() {
-		probe = make([]byte, 20)
-		probe[0] = 0x45
-		binary.BigEndian.PutUint16(probe[2:4], 20)
-		address := destination.As4()
-		copy(probe[16:20], address[:])
-	} else {
-		probe = make([]byte, 40)
-		probe[0] = 0x60
-		address := destination.As16()
-		copy(probe[24:40], address[:])
+		probe := make(header.IPv4, header.IPv4MinimumSize)
+		probe.Encode(&header.IPv4Fields{TotalLength: header.IPv4MinimumSize, DstAddr: destination})
+		return server.RouteOutbound(probe) != nil
 	}
+	probe := make(header.IPv6, header.IPv6MinimumSize)
+	probe.Encode(&header.IPv6Fields{DstAddr: destination})
 	return server.RouteOutbound(probe) != nil
 }
 

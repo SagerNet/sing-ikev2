@@ -87,7 +87,7 @@ func TestStrongSwanClientToServerPostQuantumKeyExchange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read server inner packet: %v", err)
 	}
-	request, _, _, err := parseICMPEchoPacket(dataPacket)
+	request, err := parseICMPEchoPacket(dataPacket)
 	if err != nil {
 		t.Fatalf("parse strongSwan ICMP echo request: %v", err)
 	}
@@ -277,40 +277,12 @@ func readPostQuantumCapture(path string) (postQuantumCaptureStats, error) {
 }
 
 func inspectPostQuantumEthernetPacket(packet []byte, serverPorts hostServerPorts, stats *postQuantumCaptureStats) {
-	if len(packet) < 14 {
+	captured, _ := parseCapturedIPPacket(packet, serverPorts)
+	if captured.udpPayload == nil {
 		return
 	}
-	ipOffset := 14
-	etherType := binary.BigEndian.Uint16(packet[12:14])
-	if etherType == 0x8100 || etherType == 0x88a8 {
-		if len(packet) < 18 {
-			return
-		}
-		etherType = binary.BigEndian.Uint16(packet[16:18])
-		ipOffset = 18
-	}
-	if etherType != 0x0800 || len(packet) < ipOffset+20 || packet[ipOffset]>>4 != 4 {
-		return
-	}
-	ipHeaderLength := int(packet[ipOffset]&0x0f) * 4
-	if ipHeaderLength < 20 || len(packet) < ipOffset+ipHeaderLength {
-		return
-	}
-	if packet[ipOffset+9] != 17 || len(packet) < ipOffset+ipHeaderLength+8 {
-		return
-	}
-	ipPacketLength := int(binary.BigEndian.Uint16(packet[ipOffset+2 : ipOffset+4]))
-	if ipPacketLength < ipHeaderLength+8 || ipOffset+ipPacketLength > len(packet) {
-		return
-	}
-	udpOffset := ipOffset + ipHeaderLength
-	udpLength := int(binary.BigEndian.Uint16(packet[udpOffset+4 : udpOffset+6]))
-	if udpLength < 8 || udpOffset+udpLength > ipOffset+ipPacketLength {
-		return
-	}
-	sourcePort := containerCapturePort(binary.BigEndian.Uint16(packet[udpOffset:udpOffset+2]), serverPorts)
-	destinationPort := containerCapturePort(binary.BigEndian.Uint16(packet[udpOffset+2:udpOffset+4]), serverPorts)
-	payload := packet[udpOffset+8 : udpOffset+udpLength]
+	sourcePort, destinationPort := captured.sourcePort, captured.destinationPort
+	payload := captured.udpPayload
 	if sourcePort == 500 || destinationPort == 500 {
 		inspectPostQuantumIKEPacket(payload, stats)
 		return

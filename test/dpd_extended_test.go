@@ -295,7 +295,7 @@ func deliverDPDInboundOnlyBurst(t *testing.T, environment dpdTaggedEnvironment) 
 		if readError != nil {
 			t.Fatalf("read inbound-only DPD activity packet %d: %v", echoIndex, readError)
 		}
-		echo, _, _, parseError := parseICMPEchoPacket(dataPacket)
+		echo, parseError := parseICMPEchoPacket(dataPacket)
 		if parseError != nil {
 			t.Fatalf("parse inbound-only DPD activity packet %d: %v", echoIndex, parseError)
 		}

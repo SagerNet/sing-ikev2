@@ -505,7 +505,7 @@ func (e *noNATPeerEcho) loop(ctx context.Context, read func(ctx context.Context)
 			}
 			return
 		}
-		message, _, _, err := parseICMPEchoPacket(packet)
+		message, err := parseICMPEchoPacket(packet)
 		if err != nil {
 			e.err = E.Cause(err, "parse tunnel packet")
 			return

@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
 	N "github.com/sagernet/sing/common/network"
@@ -17,8 +18,6 @@ const (
 	natKeepaliveByte      = 0xff
 	outerMTU              = 1500
 	ikeMinimumPathMTU     = 1280
-	udpHeaderLength       = 8
-	tcpHeaderLength       = 60
 	tcpWriteTimeout       = 10 * time.Second
 	tcpFinalWriteTimeout  = 2 * time.Second
 	tcpStreamPrefixLength = 6
@@ -125,17 +124,17 @@ func describePeer(preposition string, peer netip.AddrPort) string {
 }
 
 func ipHeaderLength(address netip.Addr) int {
-	if address.Is4() || address.Is4In6() {
-		return 20
+	if address.Unmap().Is4() {
+		return header.IPv4MinimumSize
 	}
-	return 40
+	return header.IPv6MinimumSize
 }
 
 func encapsulationOverhead(peer netip.Addr, tcpEncapsulation bool) int {
 	if tcpEncapsulation {
-		return ipHeaderLength(peer) + tcpHeaderLength + ikeTCPLengthSize
+		return ipHeaderLength(peer) + header.TCPHeaderMaximumSize + ikeTCPLengthSize
 	}
-	return ipHeaderLength(peer) + udpHeaderLength
+	return ipHeaderLength(peer) + header.UDPMinimumSize
 }
 
 func udpPathTraits(encapsulated bool, local netip.AddrPort, peer netip.AddrPort) pathTraits {
@@ -147,7 +146,7 @@ func udpPathTraits(encapsulated bool, local netip.AddrPort, peer netip.AddrPort)
 		transport:    transport,
 		datagram:     true,
 		encapsulated: encapsulated,
-		fragmentSize: ikeMinimumPathMTU - ipHeaderLength(peer.Addr()) - udpHeaderLength - nonESPMarkerLength,
+		fragmentSize: ikeMinimumPathMTU - ipHeaderLength(peer.Addr()) - header.UDPMinimumSize - nonESPMarkerLength,
 		overhead:     encapsulationOverhead(peer.Addr(), false),
 		local:        local,
 		peer:         peer,

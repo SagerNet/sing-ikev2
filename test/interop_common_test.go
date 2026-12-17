@@ -259,50 +259,23 @@ func readFragmentationCapture(path string) (fragmentationCapture, error) {
 }
 
 func inspectFragmentationEthernetPacket(packet []byte, serverPorts hostServerPorts, capture *fragmentationCapture) error {
-	if len(packet) < 14 {
-		return nil
+	captured, err := parseCapturedIPPacket(packet, serverPorts)
+	if err != nil {
+		return E.Cause(err, "parse RFC 7383 capture")
 	}
-	ipOffset := 14
-	etherType := binary.BigEndian.Uint16(packet[12:14])
-	if etherType == 0x8100 || etherType == 0x88a8 {
-		if len(packet) < 18 {
-			return nil
-		}
-		etherType = binary.BigEndian.Uint16(packet[16:18])
-		ipOffset = 18
-	}
-	if etherType != 0x0800 || len(packet) < ipOffset+20 || packet[ipOffset]>>4 != 4 {
-		return nil
-	}
-	ipHeaderLength := int(packet[ipOffset]&0x0f) * 4
-	if ipHeaderLength < 20 || len(packet) < ipOffset+ipHeaderLength {
-		return E.New("invalid RFC 7383 capture IPv4 header")
-	}
-	ipPacketLength := int(binary.BigEndian.Uint16(packet[ipOffset+2 : ipOffset+4]))
-	if ipPacketLength < ipHeaderLength || ipOffset+ipPacketLength > len(packet) {
-		return E.New("invalid RFC 7383 capture IPv4 length")
-	}
-	fragmentField := binary.BigEndian.Uint16(packet[ipOffset+6 : ipOffset+8])
-	if fragmentField&0x3fff != 0 {
+	if captured.fragment {
 		capture.ipv4Fragments++
 		return nil
 	}
-	protocol := packet[ipOffset+9]
-	if protocol == 50 {
+	if captured.rawESP {
 		capture.rawESPPackets++
 		return nil
 	}
-	if protocol != 17 || ipPacketLength < ipHeaderLength+8 {
+	if captured.udpPayload == nil {
 		return nil
 	}
-	udpOffset := ipOffset + ipHeaderLength
-	udpLength := int(binary.BigEndian.Uint16(packet[udpOffset+4 : udpOffset+6]))
-	if udpLength < 8 || udpOffset+udpLength > ipOffset+ipPacketLength {
-		return E.New("invalid RFC 7383 capture UDP length")
-	}
-	sourcePort := containerCapturePort(binary.BigEndian.Uint16(packet[udpOffset:udpOffset+2]), serverPorts)
-	destinationPort := containerCapturePort(binary.BigEndian.Uint16(packet[udpOffset+2:udpOffset+4]), serverPorts)
-	udpPayload := packet[udpOffset+8 : udpOffset+udpLength]
+	sourcePort, destinationPort := captured.sourcePort, captured.destinationPort
+	udpPayload := captured.udpPayload
 	natTraversal := false
 	ikeData := udpPayload
 	if sourcePort == 500 || destinationPort == 500 {
@@ -328,7 +301,7 @@ func inspectFragmentationEthernetPacket(packet []byte, serverPorts hostServerPor
 	if parseError != nil {
 		return parseError
 	}
-	ikePacket.ipv4PacketSize = ipPacketLength
+	ikePacket.ipv4PacketSize = int(captured.ip.TotalLength())
 	ikePacket.sourcePort = sourcePort
 	ikePacket.destinationPort = destinationPort
 	ikePacket.natTraversal = natTraversal
@@ -809,7 +782,7 @@ func establishRekeyTraffic(
 	if readError != nil {
 		t.Fatalf("read initial rekey tunnel echo request: %v", readError)
 	}
-	request, _, _, parseError := parseICMPEchoPacket(requestPacket)
+	request, parseError := parseICMPEchoPacket(requestPacket)
 	if parseError != nil {
 		t.Fatalf("parse initial rekey tunnel echo request: %v", parseError)
 	}
@@ -873,7 +846,7 @@ func (p *rekeyTrafficPump) run() {
 			}
 			return
 		}
-		echo, _, _, parseError := parseICMPEchoPacket(packet)
+		echo, parseError := parseICMPEchoPacket(packet)
 		if parseError != nil {
 			p.reportError(E.Cause(parseError, "parse rekey continuity packet"))
 			return
@@ -904,21 +877,6 @@ func (p *rekeyTrafficPump) run() {
 		p.reportError(E.New("unexpected rekey continuity packet direction"))
 		return
 	}
-}
-
-func buildICMPEchoReplyBytes(request []byte) []byte {
-	reply := append([]byte(nil), request...)
-	ipHeaderLength := int(reply[0]&0x0f) * 4
-	reply[ipHeaderLength] = 0
-	copy(reply[12:16], request[16:20])
-	copy(reply[16:20], request[12:16])
-	reply[10] = 0
-	reply[11] = 0
-	binary.BigEndian.PutUint16(reply[10:12], internetChecksum(reply[:ipHeaderLength]))
-	reply[ipHeaderLength+2] = 0
-	reply[ipHeaderLength+3] = 0
-	binary.BigEndian.PutUint16(reply[ipHeaderLength+2:ipHeaderLength+4], internetChecksum(reply[ipHeaderLength:]))
-	return reply
 }
 
 func (p *rekeyTrafficPump) reportError(err error) {
@@ -960,7 +918,7 @@ func (p *rekeyTrafficPump) exchangeServerEcho(t *testing.T, identifier uint16, s
 					timer.Stop()
 					return
 				}
-				replyEcho, _, _, parseError := parseICMPEchoPacket(reply)
+				replyEcho, parseError := parseICMPEchoPacket(reply)
 				if parseError != nil || replyEcho.identifier == identifier && replyEcho.sequence == sequence {
 					timer.Stop()
 					t.Fatalf("invalid reply to rekey continuity echo %04x/%d: %v", identifier, sequence, validationError)
@@ -1515,56 +1473,24 @@ func readRekeyOuterCapture(path string) (rekeyOuterCapture, error) {
 }
 
 func inspectRekeyEthernetPacket(packet []byte, timestamp time.Time, serverPorts hostServerPorts, capture *rekeyOuterCapture) error {
-	if len(packet) < 14 {
-		return nil
+	captured, err := parseCapturedIPPacket(packet, serverPorts)
+	if err != nil {
+		return E.Cause(err, "parse rekey capture")
 	}
-	ipOffset := 14
-	etherType := binary.BigEndian.Uint16(packet[12:14])
-	if etherType == 0x8100 || etherType == 0x88a8 {
-		if len(packet) < 18 {
-			return nil
-		}
-		etherType = binary.BigEndian.Uint16(packet[16:18])
-		ipOffset = 18
-	}
-	if etherType != 0x0800 || len(packet) < ipOffset+20 || packet[ipOffset]>>4 != 4 {
-		return nil
-	}
-	ipHeaderLength := int(packet[ipOffset]&0x0f) * 4
-	if ipHeaderLength < 20 || len(packet) < ipOffset+ipHeaderLength {
-		return E.New("invalid rekey capture IPv4 header")
-	}
-	ipPacketLength := int(binary.BigEndian.Uint16(packet[ipOffset+2 : ipOffset+4]))
-	if ipPacketLength < ipHeaderLength || ipOffset+ipPacketLength > len(packet) {
-		return E.New("invalid rekey capture IPv4 length")
-	}
-	fragmentField := binary.BigEndian.Uint16(packet[ipOffset+6 : ipOffset+8])
-	if fragmentField&0x3fff != 0 {
+	if captured.fragment {
 		capture.ipv4Fragments++
 		return nil
 	}
-	protocol := packet[ipOffset+9]
-	if protocol == 50 {
+	if captured.rawESP {
 		capture.rawESP++
 		return nil
 	}
-	if protocol != 17 || ipPacketLength < ipHeaderLength+8 {
+	if captured.udpPayload == nil {
 		return nil
 	}
-	var sourceBytes [4]byte
-	var destinationBytes [4]byte
-	copy(sourceBytes[:], packet[ipOffset+12:ipOffset+16])
-	copy(destinationBytes[:], packet[ipOffset+16:ipOffset+20])
-	sourceAddress := netip.AddrFrom4(sourceBytes)
-	destinationAddress := netip.AddrFrom4(destinationBytes)
-	udpOffset := ipOffset + ipHeaderLength
-	udpLength := int(binary.BigEndian.Uint16(packet[udpOffset+4 : udpOffset+6]))
-	if udpLength < 8 || udpOffset+udpLength > ipOffset+ipPacketLength {
-		return E.New("invalid rekey capture UDP length")
-	}
-	sourcePort := containerCapturePort(binary.BigEndian.Uint16(packet[udpOffset:udpOffset+2]), serverPorts)
-	destinationPort := containerCapturePort(binary.BigEndian.Uint16(packet[udpOffset+2:udpOffset+4]), serverPorts)
-	udpPayload := packet[udpOffset+8 : udpOffset+udpLength]
+	sourceAddress, destinationAddress := captured.ip.SourceAddr(), captured.ip.DestinationAddr()
+	sourcePort, destinationPort := captured.sourcePort, captured.destinationPort
+	udpPayload := captured.udpPayload
 	ikeData := udpPayload
 	if sourcePort == 4500 || destinationPort == 4500 {
 		if len(udpPayload) < 4 || binary.BigEndian.Uint32(udpPayload[:4]) != 0 {

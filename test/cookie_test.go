@@ -480,40 +480,11 @@ func readCookieCapture(path string, tolerateTruncatedTail bool) ([]cookieCapture
 }
 
 func parseCookieEthernetPacket(packet []byte, serverPorts hostServerPorts) (cookieCapturePacket, bool) {
-	if len(packet) < 14 {
+	captured, _ := parseCapturedIPPacket(packet, serverPorts)
+	if captured.sourcePort != 500 && captured.destinationPort != 500 {
 		return cookieCapturePacket{}, false
 	}
-	ipOffset := 14
-	etherType := binary.BigEndian.Uint16(packet[12:14])
-	if etherType == 0x8100 || etherType == 0x88a8 {
-		if len(packet) < 18 {
-			return cookieCapturePacket{}, false
-		}
-		etherType = binary.BigEndian.Uint16(packet[16:18])
-		ipOffset = 18
-	}
-	if etherType != 0x0800 || len(packet) < ipOffset+20 || packet[ipOffset]>>4 != 4 {
-		return cookieCapturePacket{}, false
-	}
-	ipHeaderLength := int(packet[ipOffset]&0x0f) * 4
-	if ipHeaderLength < 20 || len(packet) < ipOffset+ipHeaderLength+8 || packet[ipOffset+9] != 17 {
-		return cookieCapturePacket{}, false
-	}
-	ipLength := int(binary.BigEndian.Uint16(packet[ipOffset+2 : ipOffset+4]))
-	if ipLength < ipHeaderLength+8 || ipOffset+ipLength > len(packet) {
-		return cookieCapturePacket{}, false
-	}
-	udpOffset := ipOffset + ipHeaderLength
-	udpLength := int(binary.BigEndian.Uint16(packet[udpOffset+4 : udpOffset+6]))
-	if udpLength < 8 || udpOffset+udpLength > ipOffset+ipLength {
-		return cookieCapturePacket{}, false
-	}
-	sourcePort := containerCapturePort(binary.BigEndian.Uint16(packet[udpOffset:udpOffset+2]), serverPorts)
-	destinationPort := containerCapturePort(binary.BigEndian.Uint16(packet[udpOffset+2:udpOffset+4]), serverPorts)
-	if sourcePort != 500 && destinationPort != 500 {
-		return cookieCapturePacket{}, false
-	}
-	return parseCookieIKEPacket(packet[udpOffset+8 : udpOffset+udpLength])
+	return parseCookieIKEPacket(captured.udpPayload)
 }
 
 func parseCookieIKEPacket(packet []byte) (cookieCapturePacket, bool) {

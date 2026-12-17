@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -132,10 +133,7 @@ func (a *espSA) nextSequence() (uint32, bool) {
 
 func (a *espSA) seal(buffer *buf.Buffer) (*buf.Buffer, error) {
 	innerLength := buffer.Len()
-	nextHeader := byte(4)
-	if buffer.Byte(0)>>4 == 6 {
-		nextHeader = 41
-	}
+	nextHeader := header.IPEncapsulationProtocol(buffer.Bytes())
 	sequence, loaded := a.nextSequence()
 	if !loaded {
 		buffer.Release()
@@ -231,15 +229,12 @@ func (a *espSA) open(buffer *buf.Buffer) (bool, error) {
 			return false, E.New("invalid ESP padding")
 		}
 	}
-	trimmedLength, err := innerIPPacketLength(plaintext[:innerLength])
-	if err != nil {
-		return false, err
+	innerPacket := plaintext[:innerLength]
+	trimmedLength := header.IPPacketLength(innerPacket)
+	if trimmedLength == 0 {
+		return false, E.New("invalid inner IP packet")
 	}
-	expectedNextHeader := byte(4)
-	if plaintext[0]>>4 == 6 {
-		expectedNextHeader = 41
-	}
-	if plaintext[len(plaintext)-1] != expectedNextHeader {
+	if plaintext[len(plaintext)-1] != header.IPEncapsulationProtocol(innerPacket) {
 		return false, E.New("invalid ESP next header: ", plaintext[len(plaintext)-1])
 	}
 	advancedHighest := sequence > highest

@@ -531,7 +531,7 @@ func TestClientInboundESPDefersDPD(t *testing.T) {
 		if readError != nil {
 			t.Fatalf("receive kernel-generated inbound ESP traffic: %v", readError)
 		}
-		echo, _, _, parseError := parseICMPEchoPacket(packet)
+		echo, parseError := parseICMPEchoPacket(packet)
 		if parseError != nil || echo.reply || echo.sourceAddress != environment.serverAddress || echo.destinationAddress != environment.clientAddress {
 			t.Fatalf("unexpected inbound kernel echo request: %+v, %v", echo, parseError)
 		}

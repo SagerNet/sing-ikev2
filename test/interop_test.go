@@ -57,7 +57,7 @@ func TestStrongSwanClientToServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read server inner packet: %v", err)
 	}
-	request, _, _, err := parseICMPEchoPacket(dataPacket)
+	request, err := parseICMPEchoPacket(dataPacket)
 	if err != nil {
 		t.Fatalf("parse strongSwan ICMP echo request: %v", err)
 	}

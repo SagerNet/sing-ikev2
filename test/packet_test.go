@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sagernet/sing-tun/gtcpip/checksum"
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
@@ -119,51 +121,72 @@ func readOuterCapture(path string) (outerCaptureStats, error) {
 	return stats, nil
 }
 
-func inspectOuterEthernetPacket(packet []byte, serverPorts hostServerPorts, stats *outerCaptureStats) {
-	if len(packet) < 14 {
-		return
+type capturedIPPacket struct {
+	ip              header.IPv4
+	fragment        bool
+	rawESP          bool
+	sourcePort      uint16
+	destinationPort uint16
+	udpPayload      []byte
+}
+
+func parseCapturedIPPacket(packet []byte, serverPorts hostServerPorts) (capturedIPPacket, error) {
+	if len(packet) < header.EthernetMinimumSize {
+		return capturedIPPacket{}, nil
 	}
-	ipOffset := 14
-	etherType := binary.BigEndian.Uint16(packet[12:14])
+	etherType := uint16(header.Ethernet(packet).Type())
+	packet = packet[header.EthernetMinimumSize:]
 	if etherType == 0x8100 || etherType == 0x88a8 {
-		if len(packet) < 18 {
-			return
+		if len(packet) < 4 {
+			return capturedIPPacket{}, nil
 		}
-		etherType = binary.BigEndian.Uint16(packet[16:18])
-		ipOffset = 18
+		etherType = binary.BigEndian.Uint16(packet[2:])
+		packet = packet[4:]
 	}
-	if etherType != 0x0800 || len(packet) < ipOffset+20 || packet[ipOffset]>>4 != 4 {
+	if etherType != uint16(header.IPv4ProtocolNumber) || len(packet) < header.IPv4MinimumSize || header.IPVersion(packet) != header.IPv4Version {
+		return capturedIPPacket{}, nil
+	}
+	ip := header.IPv4(packet)
+	if !ip.IsValid(len(ip)) {
+		return capturedIPPacket{}, E.New("invalid capture IPv4 header or length")
+	}
+	captured := capturedIPPacket{
+		ip:       ip,
+		fragment: ip.IsFragment(),
+		rawESP:   ip.Protocol() == 50,
+	}
+	if captured.fragment || ip.TransportProtocol() != header.UDPProtocolNumber {
+		return captured, nil
+	}
+	udp := header.UDP(ip.Payload())
+	if !udp.IsValid(len(udp)) {
+		return captured, E.New("invalid capture UDP length")
+	}
+	captured.sourcePort = containerCapturePort(udp.SourcePort(), serverPorts)
+	captured.destinationPort = containerCapturePort(udp.DestinationPort(), serverPorts)
+	captured.udpPayload = udp[:udp.Length()].Payload()
+	return captured, nil
+}
+
+func inspectOuterEthernetPacket(packet []byte, serverPorts hostServerPorts, stats *outerCaptureStats) {
+	captured, _ := parseCapturedIPPacket(packet, serverPorts)
+	if captured.ip == nil {
 		return
 	}
 	stats.ipv4PacketCount++
-	ipHeaderLength := int(packet[ipOffset]&0x0f) * 4
-	if ipHeaderLength < 20 || len(packet) < ipOffset+ipHeaderLength {
-		return
-	}
-	if binary.BigEndian.Uint16(packet[ipOffset+6:ipOffset+8])&0x3fff != 0 {
+	if captured.fragment {
 		stats.ipv4FragmentPackets++
 	}
-	protocol := packet[ipOffset+9]
-	if protocol == 50 {
+	if captured.rawESP {
 		stats.rawESPPackets++
 		return
 	}
-	if protocol != 17 || len(packet) < ipOffset+ipHeaderLength+8 {
+	if captured.udpPayload == nil {
 		return
 	}
 	stats.udpPacketCount++
-	ipPacketLength := int(binary.BigEndian.Uint16(packet[ipOffset+2 : ipOffset+4]))
-	if ipPacketLength < ipHeaderLength+8 || ipOffset+ipPacketLength > len(packet) {
-		return
-	}
-	udpOffset := ipOffset + ipHeaderLength
-	udpLength := int(binary.BigEndian.Uint16(packet[udpOffset+4 : udpOffset+6]))
-	if udpLength < 8 || udpOffset+udpLength > ipOffset+ipPacketLength {
-		return
-	}
-	sourcePort := containerCapturePort(binary.BigEndian.Uint16(packet[udpOffset:udpOffset+2]), serverPorts)
-	destinationPort := containerCapturePort(binary.BigEndian.Uint16(packet[udpOffset+2:udpOffset+4]), serverPorts)
-	payload := packet[udpOffset+8 : udpOffset+udpLength]
+	sourcePort, destinationPort := captured.sourcePort, captured.destinationPort
+	payload := captured.udpPayload
 	if sourcePort == 500 || destinationPort == 500 {
 		stats.udp500Packets++
 		if len(payload) < 28 || payload[18] != 34 {
@@ -236,58 +259,60 @@ func buildICMPEchoRequest(t *testing.T, sourceAddress netip.Addr, destinationAdd
 	if !sourceAddress.Is4() || !destinationAddress.Is4() {
 		t.Fatal("ICMP echo helper requires IPv4 addresses")
 	}
-	packetLength := 20 + 8 + len(payload)
+	packetLength := header.IPv4MinimumSize + header.ICMPv4MinimumSize + len(payload)
 	if packetLength > 65535 {
 		t.Fatal("ICMP echo request is too large")
 	}
-	packet := make([]byte, packetLength)
-	packet[0] = 0x45
-	binary.BigEndian.PutUint16(packet[2:4], uint16(packetLength))
-	packet[6] = 0x40
-	packet[8] = 64
-	packet[9] = 1
-	sourceBytes := sourceAddress.As4()
-	destinationBytes := destinationAddress.As4()
-	copy(packet[12:16], sourceBytes[:])
-	copy(packet[16:20], destinationBytes[:])
-	binary.BigEndian.PutUint16(packet[10:12], internetChecksum(packet[:20]))
-	packet[20] = 8
-	binary.BigEndian.PutUint16(packet[24:26], identifier)
-	binary.BigEndian.PutUint16(packet[26:28], sequence)
-	copy(packet[28:], payload)
-	binary.BigEndian.PutUint16(packet[22:24], internetChecksum(packet[20:]))
-	return packet
+	ip := make(header.IPv4, packetLength)
+	ip.Encode(&header.IPv4Fields{
+		TotalLength: uint16(packetLength),
+		Flags:       header.IPv4FlagDontFragment,
+		TTL:         64,
+		Protocol:    uint8(header.ICMPv4ProtocolNumber),
+		SrcAddr:     sourceAddress,
+		DstAddr:     destinationAddress,
+	})
+	ip.SetChecksum(^ip.CalculateChecksum())
+	icmp := header.ICMPv4(ip.Payload())
+	icmp.SetType(header.ICMPv4Echo)
+	icmp.SetIdent(identifier)
+	icmp.SetSequence(sequence)
+	copy(icmp.Payload(), payload)
+	icmp.SetChecksum(header.ICMPv4Checksum(icmp, 0))
+	return ip
 }
 
 func buildICMPEchoReply(t *testing.T, request []byte) []byte {
 	t.Helper()
-	requestEcho, headerLength, packetLength, err := parseICMPEchoPacket(request)
+	requestEcho, err := parseICMPEchoPacket(request)
 	if err != nil {
 		t.Fatalf("parse ICMP echo request: %v", err)
 	}
 	if requestEcho.reply {
 		t.Fatal("ICMP echo request has reply type")
 	}
-	reply := append([]byte{}, request[:packetLength]...)
-	copy(reply[12:16], request[16:20])
-	copy(reply[16:20], request[12:16])
-	reply[8] = 64
-	reply[10] = 0
-	reply[11] = 0
-	binary.BigEndian.PutUint16(reply[10:12], internetChecksum(reply[:headerLength]))
-	reply[headerLength] = 0
-	reply[headerLength+2] = 0
-	reply[headerLength+3] = 0
-	binary.BigEndian.PutUint16(reply[headerLength+2:headerLength+4], internetChecksum(reply[headerLength:]))
+	reply := buildICMPEchoReplyBytes(request)
+	reply.SetTTL(64)
+	reply.SetChecksum(^reply.CalculateChecksum())
+	return reply
+}
+
+func buildICMPEchoReplyBytes(ip header.IPv4) header.IPv4 {
+	reply := header.IPv4(bytes.Clone(ip[:ip.TotalLength()]))
+	reply.SetSourceAddr(ip.DestinationAddr())
+	reply.SetDestinationAddr(ip.SourceAddr())
+	icmp := header.ICMPv4(reply.Payload())
+	icmp.SetType(header.ICMPv4EchoReply)
+	icmp.SetChecksum(header.ICMPv4Checksum(icmp, 0))
 	return reply
 }
 
 func validateICMPEchoReply(request []byte, reply []byte) error {
-	requestEcho, _, _, err := parseICMPEchoPacket(request)
+	requestEcho, err := parseICMPEchoPacket(request)
 	if err != nil {
 		return E.Cause(err, "parse ICMP echo request")
 	}
-	replyEcho, _, _, err := parseICMPEchoPacket(reply)
+	replyEcho, err := parseICMPEchoPacket(reply)
 	if err != nil {
 		return E.Cause(err, "parse ICMP echo reply")
 	}
@@ -306,47 +331,24 @@ func validateICMPEchoReply(request []byte, reply []byte) error {
 	return nil
 }
 
-func parseICMPEchoPacket(packet []byte) (icmpEchoPacket, int, int, error) {
-	if len(packet) < 28 || packet[0]>>4 != 4 {
-		return icmpEchoPacket{}, 0, 0, E.New("invalid IPv4 ICMP packet")
+func parseICMPEchoPacket(packet []byte) (icmpEchoPacket, error) {
+	ip := header.IPv4(packet)
+	if !ip.IsValid(len(ip)) || ip.PayloadLength() < header.ICMPv4MinimumSize || ip.TransportProtocol() != header.ICMPv4ProtocolNumber {
+		return icmpEchoPacket{}, E.New("invalid IPv4 ICMP packet")
 	}
-	headerLength := int(packet[0]&0x0f) * 4
-	packetLength := int(binary.BigEndian.Uint16(packet[2:4]))
-	if headerLength < 20 || packetLength < headerLength+8 || packetLength > len(packet) || packet[9] != 1 {
-		return icmpEchoPacket{}, 0, 0, E.New("invalid IPv4 ICMP lengths or protocol")
+	icmp := header.ICMPv4(ip.Payload())
+	if !ip.IsChecksumValid() || checksum.Checksum(icmp, 0) != 0xffff {
+		return icmpEchoPacket{}, E.New("invalid IPv4 or ICMP checksum")
 	}
-	if internetChecksum(packet[:headerLength]) != 0 || internetChecksum(packet[headerLength:packetLength]) != 0 {
-		return icmpEchoPacket{}, 0, 0, E.New("invalid IPv4 or ICMP checksum")
+	if icmp.Type() != header.ICMPv4EchoReply && icmp.Type() != header.ICMPv4Echo || icmp.Code() != 0 {
+		return icmpEchoPacket{}, E.New("packet is not ICMP echo")
 	}
-	icmpType := packet[headerLength]
-	if icmpType != 0 && icmpType != 8 || packet[headerLength+1] != 0 {
-		return icmpEchoPacket{}, 0, 0, E.New("packet is not ICMP echo")
-	}
-	var sourceBytes [4]byte
-	var destinationBytes [4]byte
-	copy(sourceBytes[:], packet[12:16])
-	copy(destinationBytes[:], packet[16:20])
 	return icmpEchoPacket{
-		sourceAddress:      netip.AddrFrom4(sourceBytes),
-		destinationAddress: netip.AddrFrom4(destinationBytes),
-		identifier:         binary.BigEndian.Uint16(packet[headerLength+4 : headerLength+6]),
-		sequence:           binary.BigEndian.Uint16(packet[headerLength+6 : headerLength+8]),
-		payload:            append([]byte{}, packet[headerLength+8:packetLength]...),
-		reply:              icmpType == 0,
-	}, headerLength, packetLength, nil
-}
-
-func internetChecksum(data []byte) uint16 {
-	var sum uint32
-	for len(data) >= 2 {
-		sum += uint32(binary.BigEndian.Uint16(data[:2]))
-		data = data[2:]
-	}
-	if len(data) != 0 {
-		sum += uint32(data[0]) << 8
-	}
-	for sum>>16 != 0 {
-		sum = sum&0xffff + sum>>16
-	}
-	return ^uint16(sum)
+		sourceAddress:      ip.SourceAddr(),
+		destinationAddress: ip.DestinationAddr(),
+		identifier:         icmp.Ident(),
+		sequence:           icmp.Sequence(),
+		payload:            bytes.Clone(icmp.Payload()),
+		reply:              icmp.Type() == header.ICMPv4EchoReply,
+	}, nil
 }

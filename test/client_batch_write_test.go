@@ -157,7 +157,7 @@ func TestClientConcurrentBatchWrites(t *testing.T) {
 		if readError != nil {
 			t.Fatalf("read echo requests: %d of %d missing: %v", len(pendingRequests), writerCount*batchSize, readError)
 		}
-		echo, _, _, parseError := parseICMPEchoPacket(dataPacket)
+		echo, parseError := parseICMPEchoPacket(dataPacket)
 		if parseError != nil {
 			t.Fatalf("parse echo request: %v", parseError)
 		}

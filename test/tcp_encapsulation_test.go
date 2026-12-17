@@ -417,7 +417,7 @@ func exchangeTunnelEcho(
 	if err != nil {
 		t.Fatalf("read server inner echo request %d: %v", sequence, err)
 	}
-	parsed, _, _, err := parseICMPEchoPacket(dataPacket)
+	parsed, err := parseICMPEchoPacket(dataPacket)
 	if err != nil {
 		t.Fatalf("parse server inner echo request %d: %v", sequence, err)
 	}

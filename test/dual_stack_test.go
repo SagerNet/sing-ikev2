@@ -3,7 +3,6 @@ package test
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"net/netip"
 	"slices"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	ikev2 "github.com/sagernet/sing-ikev2"
+	"github.com/sagernet/sing-tun/gtcpip/header"
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
@@ -38,15 +38,6 @@ type dualStackXFRMPolicy struct {
 	destination netip.Prefix
 	direction   string
 	espTunnel   bool
-}
-
-type icmpv6EchoPacket struct {
-	sourceAddress      netip.Addr
-	destinationAddress netip.Addr
-	identifier         uint16
-	sequence           uint16
-	payload            []byte
-	reply              bool
 }
 
 func TestStrongSwanClientToServerDualStackInner(t *testing.T) {
@@ -468,7 +459,7 @@ func exerciseDualStackClientIPv4Echo(
 	if readError != nil {
 		t.Fatalf("read dual-stack client IPv4 echo request: %v", readError)
 	}
-	echo, _, _, parseError := parseICMPEchoPacket(packet)
+	echo, parseError := parseICMPEchoPacket(packet)
 	if parseError != nil {
 		t.Fatalf("parse dual-stack client IPv4 echo request: %v", parseError)
 	}
@@ -574,25 +565,25 @@ func buildICMPv6EchoRequest(
 	if !sourceAddress.Is6() || !destinationAddress.Is6() {
 		t.Fatal("ICMPv6 echo helper requires IPv6 addresses")
 	}
-	icmpLength := 8 + len(payload)
-	if icmpLength > 65535 {
+	icmpLength := header.ICMPv6EchoMinimumSize + len(payload)
+	if icmpLength > header.IPv6MaximumPayloadSize {
 		t.Fatal("ICMPv6 echo request is too large")
 	}
-	packet := make([]byte, 40+icmpLength)
-	packet[0] = 0x60
-	binary.BigEndian.PutUint16(packet[4:6], uint16(icmpLength))
-	packet[6] = 58
-	packet[7] = 64
-	sourceBytes := sourceAddress.As16()
-	destinationBytes := destinationAddress.As16()
-	copy(packet[8:24], sourceBytes[:])
-	copy(packet[24:40], destinationBytes[:])
-	packet[40] = 128
-	binary.BigEndian.PutUint16(packet[44:46], identifier)
-	binary.BigEndian.PutUint16(packet[46:48], sequence)
-	copy(packet[48:], payload)
-	binary.BigEndian.PutUint16(packet[42:44], icmpv6Checksum(sourceAddress, destinationAddress, packet[40:]))
-	return packet
+	ip := make(header.IPv6, header.IPv6MinimumSize+icmpLength)
+	ip.Encode(&header.IPv6Fields{
+		PayloadLength:     uint16(icmpLength),
+		TransportProtocol: header.ICMPv6ProtocolNumber,
+		HopLimit:          64,
+		SrcAddr:           sourceAddress,
+		DstAddr:           destinationAddress,
+	})
+	icmp := header.ICMPv6(ip.Payload())
+	icmp.SetType(header.ICMPv6EchoRequest)
+	icmp.SetIdent(identifier)
+	icmp.SetSequence(sequence)
+	copy(icmp.Payload(), payload)
+	icmp.SetChecksum(icmpv6Checksum(ip))
+	return ip
 }
 
 func buildICMPv6EchoReply(t *testing.T, request []byte) []byte {
@@ -604,13 +595,12 @@ func buildICMPv6EchoReply(t *testing.T, request []byte) []byte {
 	if requestEcho.reply {
 		t.Fatal("cannot reply to an ICMPv6 echo reply")
 	}
-	reply := append([]byte(nil), request...)
-	copy(reply[8:24], request[24:40])
-	copy(reply[24:40], request[8:24])
-	reply[40] = 129
-	reply[42] = 0
-	reply[43] = 0
-	binary.BigEndian.PutUint16(reply[42:44], icmpv6Checksum(requestEcho.destinationAddress, requestEcho.sourceAddress, reply[40:]))
+	reply := header.IPv6(bytes.Clone(request))
+	reply.SetSourceAddr(requestEcho.destinationAddress)
+	reply.SetDestinationAddr(requestEcho.sourceAddress)
+	icmp := header.ICMPv6(reply.Payload())
+	icmp.SetType(header.ICMPv6EchoReply)
+	icmp.SetChecksum(icmpv6Checksum(reply))
 	return reply
 }
 
@@ -634,44 +624,32 @@ func validateICMPv6EchoReply(request []byte, reply []byte) error {
 	return nil
 }
 
-func parseICMPv6EchoPacket(packet []byte) (icmpv6EchoPacket, error) {
-	if len(packet) < 48 || packet[0]>>4 != 6 {
-		return icmpv6EchoPacket{}, E.New("invalid IPv6 echo packet header")
+func parseICMPv6EchoPacket(packet []byte) (icmpEchoPacket, error) {
+	ip := header.IPv6(packet)
+	if !ip.IsValid(len(ip)) || ip.PayloadLength() < header.ICMPv6EchoMinimumSize || int(ip.PayloadLength())+header.IPv6MinimumSize != len(ip) || ip.TransportProtocol() != header.ICMPv6ProtocolNumber {
+		return icmpEchoPacket{}, E.New("invalid IPv6 echo packet")
 	}
-	payloadLength := int(binary.BigEndian.Uint16(packet[4:6]))
-	if payloadLength != len(packet)-40 || packet[6] != 58 {
-		return icmpv6EchoPacket{}, E.New("invalid IPv6 echo payload length or next header")
+	icmp := header.ICMPv6(ip.Payload())
+	if icmp.Code() != 0 || icmp.Type() != header.ICMPv6EchoRequest && icmp.Type() != header.ICMPv6EchoReply {
+		return icmpEchoPacket{}, E.New("packet is not an ICMPv6 echo request or reply")
 	}
-	sourceAddress, validSource := netip.AddrFromSlice(packet[8:24])
-	destinationAddress, validDestination := netip.AddrFromSlice(packet[24:40])
-	if !validSource || !sourceAddress.Is6() || !validDestination || !destinationAddress.Is6() {
-		return icmpv6EchoPacket{}, E.New("invalid ICMPv6 echo addresses")
+	if icmp.Checksum() != icmpv6Checksum(ip) {
+		return icmpEchoPacket{}, E.New("invalid ICMPv6 echo checksum")
 	}
-	icmpPacket := packet[40:]
-	if icmpPacket[1] != 0 || (icmpPacket[0] != 128 && icmpPacket[0] != 129) {
-		return icmpv6EchoPacket{}, E.New("packet is not an ICMPv6 echo request or reply")
-	}
-	if icmpv6Checksum(sourceAddress, destinationAddress, icmpPacket) != 0 {
-		return icmpv6EchoPacket{}, E.New("invalid ICMPv6 echo checksum")
-	}
-	return icmpv6EchoPacket{
-		sourceAddress:      sourceAddress,
-		destinationAddress: destinationAddress,
-		identifier:         binary.BigEndian.Uint16(icmpPacket[4:6]),
-		sequence:           binary.BigEndian.Uint16(icmpPacket[6:8]),
-		payload:            append([]byte(nil), icmpPacket[8:]...),
-		reply:              icmpPacket[0] == 129,
+	return icmpEchoPacket{
+		sourceAddress:      ip.SourceAddr(),
+		destinationAddress: ip.DestinationAddr(),
+		identifier:         icmp.Ident(),
+		sequence:           icmp.Sequence(),
+		payload:            bytes.Clone(icmp.Payload()),
+		reply:              icmp.Type() == header.ICMPv6EchoReply,
 	}, nil
 }
 
-func icmpv6Checksum(sourceAddress netip.Addr, destinationAddress netip.Addr, packet []byte) uint16 {
-	pseudoPacket := make([]byte, 40+len(packet))
-	sourceBytes := sourceAddress.As16()
-	destinationBytes := destinationAddress.As16()
-	copy(pseudoPacket[0:16], sourceBytes[:])
-	copy(pseudoPacket[16:32], destinationBytes[:])
-	binary.BigEndian.PutUint32(pseudoPacket[32:36], uint32(len(packet)))
-	pseudoPacket[39] = 58
-	copy(pseudoPacket[40:], packet)
-	return internetChecksum(pseudoPacket)
+func icmpv6Checksum(ip header.IPv6) uint16 {
+	return header.ICMPv6Checksum(header.ICMPv6ChecksumParams{
+		Header: ip.Payload(),
+		Src:    ip.SourceAddressSlice(),
+		Dst:    ip.DestinationAddressSlice(),
+	})
 }

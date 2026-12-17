@@ -113,7 +113,7 @@ func exchangeClientEcho(
 				cancelRead()
 				return
 			}
-			replyEcho, _, _, parseError := parseICMPEchoPacket(reply)
+			replyEcho, parseError := parseICMPEchoPacket(reply)
 			if parseError != nil || replyEcho.identifier == 0x5a00 && replyEcho.sequence == uint16(sequence) {
 				cancelRead()
 				t.Fatalf("invalid reply to client echo %d: %v", sequence, validateError)

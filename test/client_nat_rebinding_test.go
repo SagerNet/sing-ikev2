@@ -224,7 +224,7 @@ func TestClientRecoversFromNATRebinding(t *testing.T) {
 			if readError != nil {
 				t.Fatalf("read server inner echo request %d after NAT rebinding: %v", sequence, readError)
 			}
-			parsed, _, _, parseErr := parseICMPEchoPacket(dataPacket)
+			parsed, parseErr := parseICMPEchoPacket(dataPacket)
 			if parseErr == nil && parsed.sequence == sequence {
 				matchedRequest = dataPacket
 			}
@@ -407,7 +407,7 @@ func TestServerNATRebindingReturnRoutabilityCheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read valid delayed inner packet: %v", err)
 	}
-	parsedDelayed, _, _, err := parseICMPEchoPacket(delayedInner)
+	parsedDelayed, err := parseICMPEchoPacket(delayedInner)
 	if err != nil || parsedDelayed.sequence != 1 {
 		t.Fatalf("unexpected delayed inner packet: seq=%d err=%v", parsedDelayed.sequence, err)
 	}

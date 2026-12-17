@@ -107,9 +107,9 @@ func (s *peerSession) writePackets(buffers []*buf.Buffer) ([]RejectedPacket, err
 	var largest int
 	for _, buffer := range buffers {
 		packet := buffer.Bytes()
-		source, destination, err := sourceAndDestinationFromIPPacket(packet)
+		source, destination := outboundIPAddresses(packet)
 		switch {
-		case err != nil:
+		case !destination.IsValid():
 			buffer.Release()
 			continue
 		case !addressRangesContain(snapshot.peerRanges, destination):
