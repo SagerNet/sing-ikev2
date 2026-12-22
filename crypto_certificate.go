@@ -668,9 +668,6 @@ func verifyCertificateAuthentication(
 	authentication *authenticationPayload,
 	genericSignatureNegotiated bool,
 ) (*signatureScheme, error) {
-	if genericSignatureNegotiated && authentication.method != authenticationMethodGenericDigitalSignature {
-		return nil, E.New("peer downgraded from negotiated generic digital signature authentication")
-	}
 	switch authentication.method {
 	case authenticationMethodGenericDigitalSignature:
 		if !genericSignatureNegotiated {
