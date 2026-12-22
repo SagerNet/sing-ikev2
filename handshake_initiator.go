@@ -2,8 +2,6 @@ package ikev2
 
 import (
 	"crypto/hmac"
-	"crypto/x509"
-	"encoding/binary"
 	"net/netip"
 	"slices"
 	"time"
@@ -82,8 +80,6 @@ type initiatorHandshake struct {
 	localBehindNAT       bool
 	childSPI             uint32
 	childOffer           []proposal
-	initiatorSelectors   *trafficSelectorPayload
-	responderSelectors   *trafficSelectorPayload
 	eap                  *eapClient
 	responderIdentity    *identificationPayload
 	mobike               bool
@@ -216,10 +212,7 @@ func (h *initiatorHandshake) receiveInit(packet []byte, header ikeHeader, path i
 		h.profile.logger.DebugContext(h.profile.ctx, "discard invalid IKE_SA_INIT response: ", err)
 		return false, nil
 	}
-	response, err := extractInitPayloads(message.payloads)
-	if err != nil {
-		return false, E.Cause(err, "parse IKE_SA_INIT response")
-	}
+	response := extractInitPayloads(message.payloads)
 	if response.cookie != nil || response.invalidKeyExchange != nil {
 		return false, h.retryInit(response, now)
 	}
@@ -229,15 +222,9 @@ func (h *initiatorHandshake) receiveInit(packet []byte, header ikeHeader, path i
 	if response.securityAssociation == nil || response.keyExchange == nil || response.nonce == nil {
 		return false, E.New("IKE_SA_INIT response is missing SA, KE, or nonce")
 	}
-	if header.responderSPI == 0 {
-		return false, E.New("IKE_SA_INIT response has a zero responder SPI")
-	}
 	selection, err := verifyIKEProposalSelection(h.ikeOffer, response.securityAssociation.proposals)
 	if err != nil {
 		return false, E.Cause(err, "verify IKE proposal selection")
-	}
-	if selection.suite.keyExchanges.hasAdditional() && !response.intermediateSupported {
-		return false, E.New("peer selected an additional key exchange without INTERMEDIATE_EXCHANGE_SUPPORTED")
 	}
 	err = h.keyExchange.acceptPrimary(selection.suite.keyExchanges, response.keyExchange, nil)
 	if err != nil {
@@ -253,7 +240,6 @@ func (h *initiatorHandshake) receiveInit(packet []byte, header ikeHeader, path i
 	h.transcript.initResponse = message.raw
 	h.transcript.responderNonce = response.nonce.nonce
 	h.transcript.peerSignatureHashes = response.signatureHashes
-	h.transcript.peerSignatureHashNotification = response.signatureHashNotification
 	keys := deriveIKEKeyMaterial(selection.suite, h.transcript.initiatorNonce, h.transcript.responderNonce, h.keyExchange.primarySecret(), header.initiatorSPI, header.responderSPI)
 	if traits.datagram && !traits.encapsulated {
 		floated, err := h.floatPath(h.path)
@@ -280,17 +266,15 @@ func (h *initiatorHandshake) receiveInit(packet []byte, header ikeHeader, path i
 }
 
 func (h *initiatorHandshake) retryInit(response initPayloads, now time.Time) error {
-	if response.cookie != nil && response.invalidKeyExchange != nil {
-		return E.New("IKE_SA_INIT response combines COOKIE and INVALID_KE_PAYLOAD")
-	}
 	h.initRetries++
 	if h.initRetries > initiatorInitRetryLimit {
 		return E.New("IKE_SA_INIT retry limit exceeded")
 	}
 	if response.cookie != nil {
 		h.cookie = response.cookie.data
-	} else {
-		group := transformID(binary.BigEndian.Uint16(response.invalidKeyExchange.data))
+	}
+	if response.invalidKeyExchange != nil {
+		group := requestedKeyExchange(response.invalidKeyExchange)
 		if !offersKeyExchange(h.ikeOffer, group) {
 			return E.New("peer requested key exchange method ", uint16(group), " which was not offered")
 		}
@@ -349,8 +333,6 @@ func (h *initiatorHandshake) sendAuthentication(now time.Time) error {
 	keys := h.channel.keys
 	h.childSPI = generateChildSPI()
 	h.childOffer = profile.policy.initialESPOffer(h.childSPI)
-	h.initiatorSelectors = &trafficSelectorPayload{kind: payloadTypeTrafficSelectorInitiator, selectors: wildcardTrafficSelectors()}
-	h.responderSelectors = &trafficSelectorPayload{kind: payloadTypeTrafficSelectorResponder, selectors: wildcardTrafficSelectors()}
 	signedOctets := h.transcript.signedOctets(keys, true, profile.localIdentity.marshalPayloadBody())
 	payloads := []payloadBody{profile.localIdentity}
 	switch profile.method {
@@ -363,7 +345,7 @@ func (h *initiatorHandshake) sendAuthentication(now time.Time) error {
 			authenticationData: computePSKAuthentication(keys.suite.pseudorandom, profile.presharedKey, signedOctets),
 		})
 	case initiatorAuthenticationCertificate:
-		authentication, err := signCertificateAuthentication(profile.certificate, signedOctets, h.transcript.peerSignatureHashes, h.transcript.peerSignatureHashNotification, rsaSignaturePaddingPKCS1)
+		authentication, err := signCertificateAuthentication(profile.certificate, signedOctets, h.transcript.peerSignatureHashes, rsaSignaturePaddingPKCS1)
 		if err != nil {
 			return authenticationFailure(err)
 		}
@@ -385,8 +367,8 @@ func (h *initiatorHandshake) sendAuthentication(now time.Time) error {
 		&notifyPayload{notificationType: notificationTypeMOBIKESupported},
 		buildConfigurationRequest(),
 		&securityAssociationPayload{proposals: h.childOffer},
-		h.initiatorSelectors,
-		h.responderSelectors,
+		&trafficSelectorPayload{kind: payloadTypeTrafficSelectorInitiator, selectors: wildcardTrafficSelectors()},
+		&trafficSelectorPayload{kind: payloadTypeTrafficSelectorResponder, selectors: wildcardTrafficSelectors()},
 	)
 	_, err := h.channel.sendRequest(exchangeTypeIKEAuth, payloads, now)
 	if err != nil {
@@ -397,10 +379,7 @@ func (h *initiatorHandshake) sendAuthentication(now time.Time) error {
 }
 
 func (h *initiatorHandshake) extractAuthentication(payloads []payloadBody) (authPayloads, error) {
-	response, err := extractAuthPayloads(payloads)
-	if err != nil {
-		return response, E.Cause(err, "parse IKE_AUTH response")
-	}
+	response := extractAuthPayloads(payloads)
 	if response.mobikeSupported {
 		h.mobike = true
 	}
@@ -408,11 +387,10 @@ func (h *initiatorHandshake) extractAuthentication(payloads []payloadBody) (auth
 		h.additionalAddresses = response.additionalAddresses
 	}
 	if response.errorNotification != nil {
-		err = peerNotificationError(response.errorNotification.notificationType)
 		if response.authentication != nil {
 			h.abandon()
 		}
-		return response, err
+		return response, peerNotificationError(response.errorNotification.notificationType)
 	}
 	return response, nil
 }
@@ -446,9 +424,6 @@ func (h *initiatorHandshake) receiveAuthentication(payloads []payloadBody, now t
 		h.responderIdentity = response.responderIdentity
 		return h.completeChild(response)
 	case initiatorAuthenticationCertificate:
-		if response.extensibleAuthentication != nil {
-			return false, authenticationFailure(E.New("certificate IKE_AUTH response contains EAP"))
-		}
 		err = h.verifyResponderCertificate(response)
 		if err != nil {
 			h.reportAuthenticationFailure()
@@ -522,7 +497,7 @@ func (h *initiatorHandshake) verifyResponderIdentity(received *identificationPay
 	if received == nil {
 		return E.New("IKE_AUTH response is missing the responder identity")
 	}
-	if h.profile.remoteIdentity != nil && !equalIdentifications(h.profile.remoteIdentity, received) {
+	if h.profile.method == initiatorAuthenticationPresharedKey && h.profile.remoteIdentity != nil && !equalIdentifications(h.profile.remoteIdentity, received) {
 		return E.New("unexpected responder identity ", identificationText(received))
 	}
 	return nil
@@ -548,19 +523,25 @@ func (h *initiatorHandshake) verifyResponderSharedKey(response authPayloads, res
 }
 
 func (h *initiatorHandshake) verifyResponderCertificate(response authPayloads) error {
-	if response.authentication == nil || len(response.certificates) == 0 {
-		return authenticationFailure(E.New("IKE_AUTH response is missing responder certificate authentication"))
+	if response.authentication == nil {
+		return authenticationFailure(E.New("IKE_AUTH response is missing responder authentication"))
 	}
 	err := h.verifyResponderIdentity(response.responderIdentity)
 	if err != nil {
 		return authenticationFailure(err)
 	}
-	serverCertificate, err := verifyPeerCertificate(response.certificates, h.profile.serverTrust, response.responderIdentity, h.profile.serverName, x509.ExtKeyUsageServerAuth, h.profile.timeFunc)
+	serverCertificate, err := verifyPeerCertificate(response.certificates, h.profile.serverTrust, h.profile.serverName, h.profile.timeFunc)
 	if err != nil {
 		return authenticationFailure(err)
 	}
+	if h.profile.remoteIdentity != nil {
+		err = verifyCertificateIdentity(serverCertificate, h.profile.remoteIdentity)
+		if err != nil {
+			return authenticationFailure(err)
+		}
+	}
 	keys := h.channel.keys
-	_, err = verifyCertificateAuthentication(serverCertificate, h.transcript.signedOctets(keys, false, response.responderIdentity.marshalPayloadBody()), response.authentication, h.transcript.peerSignatureHashNotification)
+	_, err = verifyCertificateAuthentication(serverCertificate, h.transcript.signedOctets(keys, false, response.responderIdentity.marshalPayloadBody()), response.authentication)
 	if err != nil {
 		return authenticationFailure(err)
 	}
@@ -581,31 +562,21 @@ func (h *initiatorHandshake) negotiateChild(response authPayloads) error {
 	if response.securityAssociation == nil || response.initiatorSelectors == nil || response.responderSelectors == nil || response.configuration == nil {
 		return E.New("IKE_AUTH response is missing SA, TSi, TSr, or CP")
 	}
-	if response.transportMode {
-		return E.New("peer selected transport mode")
-	}
 	selection, err := verifyESPProposalSelection(h.childOffer, response.securityAssociation.proposals)
 	if err != nil {
 		return E.Cause(err, "verify initial Child SA proposal selection")
 	}
-	err = validateTrafficSelectorSelection(h.initiatorSelectors, response.initiatorSelectors)
+	peerSelectors, err := narrowTrafficSelectors(response.responderSelectors, wildcardTrafficSelectors(), payloadTypeTrafficSelectorResponder)
 	if err != nil {
-		return E.Cause(err, "verify selected initiator traffic selectors")
+		return E.Cause(err, "narrow responder traffic selectors")
 	}
-	err = validateTrafficSelectorSelection(h.responderSelectors, response.responderSelectors)
-	if err != nil {
-		return E.Cause(err, "verify selected responder traffic selectors")
-	}
-	configuration, err := parseConfigurationReply(response.configuration, response.responderSelectors.selectors)
+	configuration, err := parseConfigurationReply(response.configuration, peerSelectors.selectors)
 	if err != nil {
 		return E.Cause(err, "parse IKE configuration reply")
 	}
 	localSelectors, err := narrowTrafficSelectors(response.initiatorSelectors, hostTrafficSelectors(configuration.Addresses), payloadTypeTrafficSelectorInitiator)
 	if err != nil {
 		return E.Cause(err, "bind initiator traffic selectors to assigned addresses")
-	}
-	if len(compileTrafficSelectors(localSelectors.selectors)) == 0 || len(compileTrafficSelectors(response.responderSelectors.selectors)) == 0 {
-		return E.New("negotiated traffic selectors restrict protocols or ports")
 	}
 	configuration.RemoteAddress = h.path.traits().peer.Addr()
 	h.seed = &establishedSeed{
@@ -618,7 +589,7 @@ func (h *initiatorHandshake) negotiateChild(response authPayloads) error {
 			inboundSPI:     h.childSPI,
 			outboundSPI:    selection.peerSPI,
 			localSelectors: localSelectors.selectors,
-			peerSelectors:  response.responderSelectors.selectors,
+			peerSelectors:  peerSelectors.selectors,
 		},
 		configuration: configuration,
 	}

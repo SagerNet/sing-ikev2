@@ -23,32 +23,34 @@ type rekeyNonces struct {
 	responder []byte
 }
 
-func resolveCollision(local rekeyNonces, peer rekeyNonces) (localWins bool, err error) {
-	switch bytes.Compare(lowerRekeyNonce(local.initiator, local.responder), lowerRekeyNonce(peer.initiator, peer.responder)) {
-	case 0:
-		return false, E.New("rekey collision has equal lowest nonces")
-	case 1:
-		return true, nil
-	default:
-		return false, nil
+func localWinsRekeyCollision(local rekeyNonces, peer rekeyNonces) bool {
+	return bytes.Compare(lowerRekeyNonce(local.initiator, local.responder), lowerRekeyNonce(peer.initiator, peer.responder)) > 0
+}
+
+func requestedKeyExchange(invalidKeyExchange *notifyPayload) transformID {
+	if len(invalidKeyExchange.data) < 2 {
+		return transformIDKeyExchangeNone
 	}
+	return transformID(binary.BigEndian.Uint16(invalidKeyExchange.data))
 }
 
 type childRekeyTx struct {
-	step         rekeyStep
-	sent         bool
-	sa           *ikeSA
-	old          *childSA
-	preferred    transformID
-	groupRetries int
-	offer        []proposal
-	inboundSPI   uint32
-	chain        *kemChain
-	nonces       rekeyNonces
-	selection    childProposalSelection
-	peer         *peerRekeyTx
-	lost         bool
-	deleteTarget *childSA
+	step           rekeyStep
+	sent           bool
+	sa             *ikeSA
+	old            *childSA
+	preferred      transformID
+	groupRetries   int
+	offer          []proposal
+	inboundSPI     uint32
+	chain          *kemChain
+	nonces         rekeyNonces
+	selection      childProposalSelection
+	localSelectors []trafficSelector
+	peerSelectors  []trafficSelector
+	peer           *peerRekeyTx
+	lost           bool
+	deleteTarget   *childSA
 }
 
 type ikeRekeyTx struct {
@@ -74,6 +76,8 @@ type peerRekeyTx struct {
 	chain          *kemChain
 	nonces         rekeyNonces
 	childSelection childProposalSelection
+	localSelectors []trafficSelector
+	peerSelectors  []trafficSelector
 	ikeSelection   ikeProposalSelection
 	inboundSPI     uint32
 	localSPI       uint64
@@ -226,10 +230,7 @@ func (tx *childRekeyTx) response(s *peerSession, sa *ikeSA, inbound ikeChannelIn
 			return E.Cause(err, "verify Child rekey response")
 		}
 		if tx.peer != nil {
-			err = s.resolveChildCollision(tx, tx.peer)
-			if err != nil {
-				return err
-			}
+			s.resolveChildCollision(tx, tx.peer)
 		}
 	}
 	if !tx.chain.done() {
@@ -245,7 +246,7 @@ func (tx *childRekeyTx) response(s *peerSession, sa *ikeSA, inbound ikeChannelIn
 }
 
 func (tx *childRekeyTx) acceptCreateResponse(message *ikeProtectedMessage) error {
-	exchange, err := extractCreateChildSARekeyExchange(message.header, message.payloads)
+	exchange, err := extractCreateChildSARekeyExchange(message.payloads)
 	if err != nil {
 		return err
 	}
@@ -256,12 +257,13 @@ func (tx *childRekeyTx) acceptCreateResponse(message *ikeProtectedMessage) error
 	if err != nil {
 		return err
 	}
-	err = validateEquivalentRekeyTrafficSelectors(&trafficSelectorPayload{kind: payloadTypeTrafficSelectorInitiator, selectors: tx.old.localSelectors}, exchange.initiatorSelectors)
-	if err == nil {
-		err = validateEquivalentRekeyTrafficSelectors(&trafficSelectorPayload{kind: payloadTypeTrafficSelectorResponder, selectors: tx.old.peerSelectors}, exchange.responderSelectors)
-	}
+	localSelectors, err := narrowTrafficSelectors(exchange.initiatorSelectors, tx.old.localSelectors, payloadTypeTrafficSelectorInitiator)
 	if err != nil {
-		return E.Cause(err, "verify traffic selectors")
+		return E.Cause(err, "narrow initiator traffic selectors")
+	}
+	peerSelectors, err := narrowTrafficSelectors(exchange.responderSelectors, tx.old.peerSelectors, payloadTypeTrafficSelectorResponder)
+	if err != nil {
+		return E.Cause(err, "narrow responder traffic selectors")
 	}
 	if selection.peerSPI == tx.old.esp.outboundSPI {
 		return E.New("peer reused the SPI of the rekeyed Child SA")
@@ -271,6 +273,7 @@ func (tx *childRekeyTx) acceptCreateResponse(message *ikeProtectedMessage) error
 		return err
 	}
 	tx.selection = selection
+	tx.localSelectors, tx.peerSelectors = localSelectors.selectors, peerSelectors.selectors
 	tx.nonces.responder = exchange.nonce.nonce
 	return nil
 }
@@ -313,7 +316,7 @@ func (s *peerSession) childRekeyRejected(tx *childRekeyTx, notification *notifyP
 	if tx.step == rekeyStepCreate {
 		switch notification.notificationType {
 		case notificationTypeInvalidKEPayload:
-			group := transformID(binary.BigEndian.Uint16(notification.data))
+			group := requestedKeyExchange(notification)
 			if offersKeyExchange(tx.offer, group) && tx.groupRetries < rekeyGroupRetryLimit {
 				tx.groupRetries++
 				tx.preferred = group
@@ -343,7 +346,7 @@ func (s *peerSession) childRekeyRejected(tx *childRekeyTx, notification *notifyP
 func (s *peerSession) completeChildRekey(tx *childRekeyTx, now time.Duration) error {
 	material := tx.chain.keyMaterial(tx.nonces.initiator, tx.nonces.responder)
 	keys := deriveChildKeyMaterial(tx.sa.channel.keys, tx.selection.suite, material)
-	child, err := s.newChildSA(keys, true, tx.inboundSPI, tx.selection.peerSPI, tx.old.localSelectors, tx.old.peerSelectors)
+	child, err := s.newChildSA(keys, true, tx.inboundSPI, tx.selection.peerSPI, tx.localSelectors, tx.peerSelectors)
 	if err != nil {
 		return err
 	}
@@ -364,17 +367,14 @@ func (s *peerSession) completeChildRekey(tx *childRekeyTx, now time.Duration) er
 	return nil
 }
 
-func (s *peerSession) resolveChildCollision(local *childRekeyTx, peer *peerRekeyTx) error {
-	localWins, err := resolveCollision(local.nonces, peer.nonces)
-	if err != nil {
-		return err
-	}
+func (s *peerSession) resolveChildCollision(local *childRekeyTx, peer *peerRekeyTx) {
+	localWins := localWinsRekeyCollision(local.nonces, peer.nonces)
 	local.peer = nil
 	peer.childRekey = nil
 	local.lost = !localWins
 	peer.redundant = localWins
 	if !localWins {
-		return nil
+		return
 	}
 	if s.peerRekey == peer {
 		s.dropPeerRekey()
@@ -382,7 +382,6 @@ func (s *peerSession) resolveChildCollision(local *childRekeyTx, peer *peerRekey
 	if peer.child != nil {
 		peer.child.redundant = true
 	}
-	return nil
 }
 
 func (tx *ikeRekeyTx) priority() exchangePriority {
@@ -464,10 +463,7 @@ func (tx *ikeRekeyTx) response(s *peerSession, sa *ikeSA, inbound ikeChannelInbo
 			return E.Cause(err, "verify IKE rekey response")
 		}
 		if tx.peer != nil {
-			err = s.resolveIKECollision(tx, tx.peer, now)
-			if err != nil {
-				return err
-			}
+			s.resolveIKECollision(tx, tx.peer, now)
 		}
 	}
 	if !tx.chain.done() {
@@ -483,7 +479,7 @@ func (tx *ikeRekeyTx) response(s *peerSession, sa *ikeSA, inbound ikeChannelInbo
 }
 
 func (tx *ikeRekeyTx) acceptCreateResponse(message *ikeProtectedMessage) error {
-	exchange, err := extractCreateChildSARekeyExchange(message.header, message.payloads)
+	exchange, err := extractCreateChildSARekeyExchange(message.payloads)
 	if err != nil {
 		return err
 	}
@@ -494,8 +490,8 @@ func (tx *ikeRekeyTx) acceptCreateResponse(message *ikeProtectedMessage) error {
 	if err != nil {
 		return err
 	}
-	if selection.peerSPI == 0 || selection.peerSPI == tx.sa.channel.remoteSPI() {
-		return E.New("peer did not select a new IKE SPI")
+	if selection.peerSPI == 0 {
+		return E.New("selected IKE proposal has no SPI")
 	}
 	err = tx.chain.acceptPrimary(selection.suite.keyExchanges, exchange.keyExchange, exchange.additionalKeyExchange)
 	if err != nil {
@@ -543,7 +539,7 @@ func (s *peerSession) ikeRekeyRejected(tx *ikeRekeyTx, notification *notifyPaylo
 		tx.peer = nil
 	}
 	if tx.step == rekeyStepCreate && notification.notificationType == notificationTypeInvalidKEPayload {
-		group := transformID(binary.BigEndian.Uint16(notification.data))
+		group := requestedKeyExchange(notification)
 		if offersKeyExchange(tx.offer, group) && tx.groupRetries < rekeyGroupRetryLimit {
 			tx.groupRetries++
 			tx.preferred = group
@@ -597,11 +593,8 @@ func (s *peerSession) completeIKERekey(tx *ikeRekeyTx, now time.Duration) error 
 	return nil
 }
 
-func (s *peerSession) resolveIKECollision(local *ikeRekeyTx, peer *peerRekeyTx, now time.Duration) error {
-	localWins, err := resolveCollision(local.nonces, peer.nonces)
-	if err != nil {
-		return err
-	}
+func (s *peerSession) resolveIKECollision(local *ikeRekeyTx, peer *peerRekeyTx, now time.Duration) {
+	localWins := localWinsRekeyCollision(local.nonces, peer.nonces)
 	local.peer = nil
 	peer.ikeRekey = nil
 	local.lost = !localWins
@@ -610,10 +603,10 @@ func (s *peerSession) resolveIKECollision(local *ikeRekeyTx, peer *peerRekeyTx, 
 		if localWins {
 			s.dropPeerRekey()
 		}
-		return nil
+		return
 	}
 	if peer.ike == nil || s.stagedIKE != peer.ike {
-		return nil
+		return
 	}
 	s.stagedIKE = nil
 	if localWins {
@@ -621,18 +614,14 @@ func (s *peerSession) resolveIKECollision(local *ikeRekeyTx, peer *peerRekeyTx, 
 	} else {
 		s.installIKESA(peer.ike, now)
 	}
-	return nil
 }
 
 func (s *peerSession) handleCreateChildSARequest(sa *ikeSA, message *ikeProtectedMessage, now time.Duration) ([]payloadBody, func() error, error) {
 	if sa != s.ike {
 		return notificationPayloads(notificationTypeTemporaryFailure), nil, nil
 	}
-	exchange, err := extractCreateChildSARekeyExchange(message.header, message.payloads)
+	exchange, err := extractCreateChildSARekeyExchange(message.payloads)
 	if err != nil {
-		if err == errAdditionalChildSAUnsupported {
-			return notificationPayloads(notificationTypeNoAdditionalSAs), nil, nil
-		}
 		s.logger.DebugContext(s.ctx, "reject CREATE_CHILD_SA request: ", err)
 		return notificationPayloads(notificationTypeInvalidSyntax), nil, nil
 	}
@@ -641,6 +630,9 @@ func (s *peerSession) handleCreateChildSARequest(sa *ikeSA, message *ikeProtecte
 	}
 	if exchange.kind == rekeyExchangeKindIKE {
 		return s.respondIKERekey(sa, exchange, now)
+	}
+	if exchange.rekeyNotification == nil {
+		return notificationPayloads(notificationTypeNoAdditionalSAs), nil, nil
 	}
 	return s.respondChildRekey(sa, exchange, now)
 }
@@ -689,11 +681,10 @@ func (s *peerSession) respondChildRekey(sa *ikeSA, exchange *createChildSARekeyE
 		s.logger.DebugContext(s.ctx, "reject Child SA rekey: ", err)
 		return selectionFailure(err), nil, nil
 	}
-	initiatorSelectors := &trafficSelectorPayload{kind: payloadTypeTrafficSelectorInitiator, selectors: old.peerSelectors}
-	responderSelectors := &trafficSelectorPayload{kind: payloadTypeTrafficSelectorResponder, selectors: old.localSelectors}
-	err = validateTrafficSelectorSelection(exchange.initiatorSelectors, initiatorSelectors)
+	var responderSelectors *trafficSelectorPayload
+	initiatorSelectors, err := narrowTrafficSelectors(exchange.initiatorSelectors, old.peerSelectors, payloadTypeTrafficSelectorInitiator)
 	if err == nil {
-		err = validateTrafficSelectorSelection(exchange.responderSelectors, responderSelectors)
+		responderSelectors, err = narrowTrafficSelectors(exchange.responderSelectors, old.localSelectors, payloadTypeTrafficSelectorResponder)
 	}
 	if err != nil {
 		s.releaseChildSPI(inboundSPI)
@@ -713,6 +704,8 @@ func (s *peerSession) respondChildRekey(sa *ikeSA, exchange *createChildSARekeyE
 		chain:          chain,
 		nonces:         rekeyNonces{initiator: exchange.nonce.nonce, responder: generateIKENonce()},
 		childSelection: selection,
+		localSelectors: responderSelectors.selectors,
+		peerSelectors:  initiatorSelectors.selectors,
 		inboundSPI:     inboundSPI,
 		deadline:       now + s.runtime.requestTimeout,
 	}
@@ -731,10 +724,7 @@ func (s *peerSession) respondChildRekey(sa *ikeSA, exchange *createChildSARekeyE
 		local.peer = tx
 		tx.childRekey = local
 		if local.nonces.responder != nil {
-			err = s.resolveChildCollision(local, tx)
-			if err != nil {
-				return nil, nil, err
-			}
+			s.resolveChildCollision(local, tx)
 		}
 	}
 	return payloads, func() error {
@@ -765,10 +755,10 @@ func (s *peerSession) respondIKERekey(sa *ikeSA, exchange *createChildSARekeyExc
 	}
 	localSPI := s.allocateIKESPI()
 	selection, err := s.policy.selectIKE(exchange.securityAssociation.proposals, peerKeyExchangeMethod(exchange), true, localSPI)
-	if err != nil || selection.peerSPI == sa.channel.remoteSPI() {
+	if err != nil || selection.peerSPI == 0 {
 		s.releaseIKESPI(localSPI)
 		if err == nil {
-			err = E.New("peer reused the SPI of the rekeyed IKE SA")
+			err = E.New("selected IKE proposal has no SPI")
 		}
 		s.logger.DebugContext(s.ctx, "reject IKE SA rekey: ", err)
 		return selectionFailure(err), nil, nil
@@ -802,10 +792,7 @@ func (s *peerSession) respondIKERekey(sa *ikeSA, exchange *createChildSARekeyExc
 		local.peer = tx
 		tx.ikeRekey = local
 		if local.nonces.responder != nil {
-			err = s.resolveIKECollision(local, tx, now)
-			if err != nil {
-				return nil, nil, err
-			}
+			s.resolveIKECollision(local, tx, now)
 		}
 	}
 	return payloads, func() error {
@@ -863,7 +850,7 @@ func (s *peerSession) completePeerRekey(tx *peerRekeyTx, now time.Duration) erro
 	material := tx.chain.keyMaterial(tx.nonces.initiator, tx.nonces.responder)
 	if tx.kind == rekeyExchangeKindChild {
 		keys := deriveChildKeyMaterial(tx.sa.channel.keys, tx.childSelection.suite, material)
-		child, err := s.newChildSA(keys, false, tx.inboundSPI, tx.childSelection.peerSPI, tx.old.localSelectors, tx.old.peerSelectors)
+		child, err := s.newChildSA(keys, false, tx.inboundSPI, tx.childSelection.peerSPI, tx.localSelectors, tx.peerSelectors)
 		if err != nil {
 			return err
 		}

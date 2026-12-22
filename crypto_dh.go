@@ -99,15 +99,12 @@ func (k *ikeDHKeyExchange) sharedSecret(peerPublicKey []byte) ([]byte, error) {
 }
 
 func (k *ikeDHKeyExchange) modpSharedSecret(peerPublicKey []byte) ([]byte, error) {
-	if len(peerPublicKey) != k.modp.modulus.Size() {
-		return nil, E.New("invalid MODP public key length for group ", uint16(k.group), ": ", len(peerPublicKey))
-	}
 	peerValue := new(big.Int).SetBytes(peerPublicKey)
 	upperBound := new(big.Int).Sub(k.modp.prime, big.NewInt(2))
 	if peerValue.Cmp(big.NewInt(2)) < 0 || peerValue.Cmp(upperBound) > 0 {
 		return nil, E.New("MODP public key is outside the valid range for group ", uint16(k.group))
 	}
-	peerNatural, err := bigmod.NewNat().SetBytes(peerPublicKey, k.modp.modulus)
+	peerNatural, err := bigmod.NewNat().SetBytes(peerValue.Bytes(), k.modp.modulus)
 	if err != nil {
 		return nil, E.Cause(err, "set MODP peer public value")
 	}

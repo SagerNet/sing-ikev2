@@ -6,23 +6,18 @@ import (
 	"slices"
 
 	"github.com/sagernet/sing/common"
-	E "github.com/sagernet/sing/common/exceptions"
 )
 
-const (
-	handshakeCertificateChainLimit = 8
-	ikePSKKeyPad                   = "Key Pad for IKEv2"
-)
+const ikePSKKeyPad = "Key Pad for IKEv2"
 
 type ikeHandshake struct {
-	initRequest                   []byte
-	initResponse                  []byte
-	initiatorNonce                []byte
-	responderNonce                []byte
-	peerSignatureHashes           []signatureHashAlgorithm
-	peerSignatureHashNotification bool
-	intermediate                  ikeIntermediateAuthenticator
-	intermediateOctets            []byte
+	initRequest         []byte
+	initResponse        []byte
+	initiatorNonce      []byte
+	responderNonce      []byte
+	peerSignatureHashes []signatureHashAlgorithm
+	intermediate        ikeIntermediateAuthenticator
+	intermediateOctets  []byte
 }
 
 func (h *ikeHandshake) signedOctets(keys *ikeKeyMaterial, authenticatingInitiator bool, identificationBody []byte) []byte {
@@ -76,44 +71,32 @@ func deriveIntermediateIKEKeyMaterial(previousKeys *ikeKeyMaterial, sharedSecret
 }
 
 type initPayloads struct {
-	securityAssociation       *securityAssociationPayload
-	keyExchange               *keyExchangePayload
-	nonce                     *noncePayload
-	cookie                    *notifyPayload
-	invalidKeyExchange        *notifyPayload
-	errorNotification         *notifyPayload
-	natDetection              bool
-	fragmentationSupported    bool
-	intermediateSupported     bool
-	signatureHashes           []signatureHashAlgorithm
-	signatureHashNotification bool
+	securityAssociation    *securityAssociationPayload
+	keyExchange            *keyExchangePayload
+	nonce                  *noncePayload
+	cookie                 *notifyPayload
+	invalidKeyExchange     *notifyPayload
+	errorNotification      *notifyPayload
+	natDetection           bool
+	fragmentationSupported bool
+	intermediateSupported  bool
+	signatureHashes        []signatureHashAlgorithm
 }
 
-func extractInitPayloads(payloads []payloadBody) (initPayloads, error) {
+func extractInitPayloads(payloads []payloadBody) initPayloads {
 	var result initPayloads
-	for payloadIndex, payload := range payloads {
+	for _, payload := range payloads {
 		switch body := payload.(type) {
 		case *securityAssociationPayload:
-			if result.securityAssociation != nil {
-				return result, E.New("multiple SA payloads in IKE_SA_INIT")
-			}
 			result.securityAssociation = body
 		case *keyExchangePayload:
-			if result.keyExchange != nil {
-				return result, E.New("multiple KE payloads in IKE_SA_INIT")
-			}
 			result.keyExchange = body
 		case *noncePayload:
-			if result.nonce != nil {
-				return result, E.New("multiple nonce payloads in IKE_SA_INIT")
-			}
 			result.nonce = body
 		case *notifyPayload:
 			switch body.notificationType {
 			case notificationTypeCookie:
-				if payloadIndex == 0 {
-					result.cookie = body
-				}
+				result.cookie = body
 			case notificationTypeInvalidKEPayload:
 				result.invalidKeyExchange = body
 			case notificationTypeNATDetectionSourceIP, notificationTypeNATDetectionDestinationIP:
@@ -123,12 +106,7 @@ func extractInitPayloads(payloads []payloadBody) (initPayloads, error) {
 			case notificationTypeIntermediateExchangeSupported:
 				result.intermediateSupported = true
 			case notificationTypeSignatureHashAlgorithms:
-				signatureHashes, err := parseSignatureHashAlgorithmsNotification(body)
-				if err != nil {
-					return result, err
-				}
-				result.signatureHashes = signatureHashes
-				result.signatureHashNotification = true
+				result.signatureHashes = parseSignatureHashAlgorithms(body.data)
 			default:
 				if body.notificationType.isError() && result.errorNotification == nil {
 					result.errorNotification = body
@@ -136,7 +114,7 @@ func extractInitPayloads(payloads []payloadBody) (initPayloads, error) {
 			}
 		}
 	}
-	return result, nil
+	return result
 }
 
 type authPayloads struct {
@@ -152,82 +130,45 @@ type authPayloads struct {
 	errorNotification         *notifyPayload
 	initialContact            bool
 	mobikeSupported           bool
-	transportMode             bool
 	additionalAddressesListed bool
 	additionalAddresses       []netip.Addr
 }
 
-func extractAuthPayloads(payloads []payloadBody) (authPayloads, error) {
+func extractAuthPayloads(payloads []payloadBody) authPayloads {
 	var result authPayloads
 	for _, payload := range payloads {
 		switch body := payload.(type) {
 		case *identificationPayload:
-			target := &result.responderIdentity
 			if body.kind == payloadTypeIdentificationInitiator {
-				target = &result.initiatorIdentity
+				result.initiatorIdentity = body
+			} else {
+				result.responderIdentity = body
 			}
-			if *target != nil {
-				return result, E.New("multiple identification payloads of the same kind in IKE_AUTH")
-			}
-			err := validateIdentificationSemantics(body)
-			if err != nil {
-				return result, err
-			}
-			*target = body
 		case *authenticationPayload:
-			if result.authentication != nil {
-				return result, E.New("multiple AUTH payloads in IKE_AUTH")
-			}
 			result.authentication = body
 		case *extensibleAuthenticationPayload:
-			if result.extensibleAuthentication != nil {
-				return result, E.New("multiple EAP payloads in IKE_AUTH")
-			}
 			result.extensibleAuthentication = body
 		case *certificatePayload:
-			if len(result.certificates) >= handshakeCertificateChainLimit {
-				return result, E.New("IKE_AUTH certificate chain exceeds limit")
-			}
 			result.certificates = append(result.certificates, body)
 		case *configurationPayload:
-			if result.configuration != nil {
-				return result, E.New("multiple CP payloads in IKE_AUTH")
-			}
 			result.configuration = body
 		case *securityAssociationPayload:
-			if result.securityAssociation != nil {
-				return result, E.New("multiple SA payloads in IKE_AUTH")
-			}
 			result.securityAssociation = body
 		case *trafficSelectorPayload:
-			target := &result.responderSelectors
 			if body.kind == payloadTypeTrafficSelectorInitiator {
-				target = &result.initiatorSelectors
+				result.initiatorSelectors = body
+			} else {
+				result.responderSelectors = body
 			}
-			if *target != nil {
-				return result, E.New("multiple traffic selector payloads of the same kind in IKE_AUTH")
-			}
-			*target = body
 		case *notifyPayload:
 			switch body.notificationType {
 			case notificationTypeInitialContact:
 				result.initialContact = true
 			case notificationTypeMOBIKESupported:
 				result.mobikeSupported = true
-			case notificationTypeUseTransportMode:
-				result.transportMode = true
-			case notificationTypeAdditionalIPv4Address:
+			case notificationTypeAdditionalIPv4Address, notificationTypeAdditionalIPv6Address:
 				result.additionalAddressesListed = true
-				address := netip.AddrFrom4([4]byte(body.data))
-				if !slices.Contains(result.additionalAddresses, address) {
-					result.additionalAddresses = append(result.additionalAddresses, address)
-				}
-			case notificationTypeAdditionalIPv6Address:
-				result.additionalAddressesListed = true
-				address := netip.AddrFrom16([16]byte(body.data)).Unmap()
-				if !slices.Contains(result.additionalAddresses, address) {
-					result.additionalAddresses = append(result.additionalAddresses, address)
-				}
+				result.additionalAddresses = appendAdditionalAddress(result.additionalAddresses, body.data)
 			case notificationTypeNoAdditionalAddresses:
 				result.additionalAddressesListed = true
 				result.additionalAddresses = nil
@@ -238,7 +179,7 @@ func extractAuthPayloads(payloads []payloadBody) (authPayloads, error) {
 			}
 		}
 	}
-	return result, nil
+	return result
 }
 
 func additionalAddressNotifications(addresses []netip.Addr) []payloadBody {

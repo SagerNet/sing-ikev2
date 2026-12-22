@@ -139,13 +139,6 @@ func (c *ikeChannel) localSPI() uint64 {
 	return c.responderSPI
 }
 
-func (c *ikeChannel) remoteSPI() uint64 {
-	if c.originalInitiator {
-		return c.responderSPI
-	}
-	return c.initiatorSPI
-}
-
 func (c *ikeChannel) matches(header ikeHeader) bool {
 	return c.initiatorSPI == header.initiatorSPI && c.responderSPI == header.responderSPI
 }
@@ -343,7 +336,7 @@ func (c *ikeChannel) sendFinalRequest(exchange exchangeType, payloads []payloadB
 }
 
 func (c *ikeChannel) receive(packet []byte, header ikeHeader, path ikePath, now time.Time) ikeChannelInbound {
-	if header.exchangeType == exchangeTypeIKESAInit || !c.matches(header) || (header.flags&ikeFlagInitiator != 0) == c.originalInitiator {
+	if header.exchangeType == exchangeTypeIKESAInit || !c.matches(header) {
 		return ikeChannelInbound{}
 	}
 	if header.flags&ikeFlagResponse != 0 {
@@ -402,7 +395,7 @@ func (c *ikeChannel) receiveRequest(packet []byte, header ikeHeader, path ikePat
 
 func (c *ikeChannel) receiveRetransmittedRequest(packet []byte, header ikeHeader, path ikePath, now time.Time) ikeChannelInbound {
 	response := c.lastResponse
-	envelope, err := openIKEEnvelope(response.cipher, packet, header, c.fragmentation)
+	envelope, err := openIKEEnvelope(response.cipher, packet, header)
 	if err != nil {
 		return ikeChannelInbound{header: header, path: path, err: err}
 	}
@@ -436,7 +429,7 @@ func (c *ikeChannel) receiveRetransmittedRequest(packet []byte, header ikeHeader
 }
 
 func (c *ikeChannel) open(packet []byte, header ikeHeader, reassembly *ikeReassembly) (*ikeProtectedMessage, bool, error) {
-	envelope, err := openIKEEnvelope(c.cipher, packet, header, c.fragmentation)
+	envelope, err := openIKEEnvelope(c.cipher, packet, header)
 	if err != nil {
 		return nil, false, err
 	}

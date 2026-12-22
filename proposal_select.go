@@ -62,10 +62,8 @@ func formatTransform(value transform) string {
 	if namedType != value.transformType {
 		name = F.ToString("KE", uint8(value.transformType-transformTypeAdditionalKeyExchange1)+1, "_", name)
 	}
-	for _, attribute := range value.attributes {
-		if attribute.attributeType == transformAttributeTypeKeyLength && attribute.typeValue && len(attribute.value) == 2 {
-			name = F.ToString(name, "_", binary.BigEndian.Uint16(attribute.value))
-		}
+	if keyLength := transformKeyLength(value); keyLength != 0 {
+		name = F.ToString(name, "_", keyLength)
 	}
 	return name
 }
@@ -120,9 +118,6 @@ func verifyIKEProposalSelection(offered []proposal, response []proposal) (ikePro
 	selection := ikeProposalSelection{proposal: selected, suite: ikeCryptoSuiteFromTransforms(selected.transforms)}
 	if len(selected.spi) != 0 {
 		selection.peerSPI = binary.BigEndian.Uint64(selected.spi)
-		if selection.peerSPI == 0 {
-			return ikeProposalSelection{}, E.New("selected IKE proposal has a zero SPI")
-		}
 	}
 	return selection, nil
 }
@@ -132,68 +127,61 @@ func verifyESPProposalSelection(offered []proposal, response []proposal) (childP
 	if err != nil {
 		return childProposalSelection{}, err
 	}
-	peerSPI := binary.BigEndian.Uint32(selected.spi)
-	if peerSPI == 0 {
-		return childProposalSelection{}, E.New("selected ESP proposal has a zero SPI")
-	}
-	return childProposalSelection{proposal: selected, peerSPI: peerSPI, suite: childCryptoSuiteFromTransforms(selected.transforms)}, nil
+	return childProposalSelection{proposal: selected, peerSPI: binary.BigEndian.Uint32(selected.spi), suite: childCryptoSuiteFromTransforms(selected.transforms)}, nil
 }
 
 func verifyProposalSelection(offered []proposal, response []proposal, protocol protocolID) (proposal, error) {
-	if len(response) != 1 {
-		return proposal{}, E.New("response must contain exactly one proposal: ", len(response))
-	}
-	selected := response[0]
-	offeredIndex := slices.IndexFunc(offered, func(candidate proposal) bool {
-		return candidate.number == selected.number && candidate.protocolID == selected.protocolID
-	})
-	if selected.protocolID != protocol || offeredIndex < 0 {
-		return proposal{}, E.New("selected proposal was not offered: ", formatProposals(response))
-	}
-	offeredProposal := offered[offeredIndex]
-	if len(selected.spi) != len(offeredProposal.spi) {
-		return proposal{}, E.New("selected proposal has an invalid SPI size: ", len(selected.spi))
-	}
-	if slices.ContainsFunc(selected.transforms, func(candidate transform) bool {
-		return candidate.transformType < transformTypeEncryption || candidate.transformType > transformTypeAdditionalKeyExchange7
-	}) {
-		return proposal{}, E.New("selected proposal contains an unknown transform type: ", formatProposals(response))
-	}
-	aead := transformsContainAEAD(offeredProposal.transforms)
-	for transformTypeValue := transformTypeEncryption; transformTypeValue <= transformTypeAdditionalKeyExchange7; transformTypeValue++ {
-		selectedTransforms := transformsOfType(selected.transforms, transformTypeValue)
-		offeredTransforms := transformsOfType(offeredProposal.transforms, transformTypeValue)
-		if len(selectedTransforms) > 1 {
-			return proposal{}, E.New("selected proposal contains multiple transforms of type ", uint8(transformTypeValue))
-		}
-		optional := transformTypeOptional(protocol, transformTypeValue)
-		if aead && transformTypeValue == transformTypeIntegrity {
-			if len(selectedTransforms) != 0 && selectedTransforms[0].id != transformIDIntegrityNone {
-				return proposal{}, E.New("selected AEAD proposal contains an integrity algorithm")
-			}
+	for _, selected := range response {
+		if selected.protocolID != protocol {
 			continue
 		}
-		if len(selectedTransforms) == 0 {
+		for _, offeredProposal := range offered {
+			transforms, matched := matchSelectedTransforms(offeredProposal.transforms, selected.transforms, protocol)
+			if matched {
+				selected.transforms = transforms
+				return selected, nil
+			}
+		}
+	}
+	return proposal{}, E.New("selected proposal was not offered: ", formatProposals(response))
+}
+
+func matchSelectedTransforms(offered []transform, selected []transform, protocol protocolID) ([]transform, bool) {
+	aead := transformsContainAEAD(offered)
+	transforms := make([]transform, 0, len(selected))
+	for transformTypeValue := transformTypeEncryption; transformTypeValue <= transformTypeAdditionalKeyExchange7; transformTypeValue++ {
+		if aead && transformTypeValue == transformTypeIntegrity {
+			continue
+		}
+		selectedTransforms := transformsOfType(selected, transformTypeValue)
+		offeredTransforms := transformsOfType(offered, transformTypeValue)
+		optional := transformTypeOptional(protocol, transformTypeValue)
+		switch len(selectedTransforms) {
+		case 0:
 			if len(offeredTransforms) == 0 ||
 				optional && proposalHasTransform(offeredTransforms, transformTypeValue, transformIDKeyExchangeNone) ||
 				transformTypeValue == transformTypeExtendedSequence && proposalHasTransform(offeredTransforms, transformTypeValue, transformIDExtendedSequenceDisabled) {
 				continue
 			}
-			return proposal{}, E.New("selected proposal omits transform type ", uint8(transformTypeValue))
+			return nil, false
+		case 1:
+			chosen := selectedTransforms[0]
+			if optional && chosen.id == transformIDKeyExchangeNone && len(offeredTransforms) == 0 {
+				continue
+			}
+			if !slices.ContainsFunc(offeredTransforms, func(candidate transform) bool {
+				return cryptoTransformsEqual(candidate, chosen)
+			}) {
+				return nil, false
+			}
+			if !isKeyExchangeTransformType(transformTypeValue) || chosen.id != transformIDKeyExchangeNone {
+				transforms = append(transforms, chosen)
+			}
+		default:
+			return nil, false
 		}
-		chosen := selectedTransforms[0]
-		if slices.ContainsFunc(offeredTransforms, func(candidate transform) bool {
-			return cryptoTransformsEqual(candidate, chosen)
-		}) || optional && len(offeredTransforms) == 0 && chosen.id == transformIDKeyExchangeNone {
-			continue
-		}
-		return proposal{}, E.New("selected transform was not offered: ", formatTransform(chosen))
 	}
-	selected.transforms = common.Filter(selected.transforms, func(candidate transform) bool {
-		return !(aead && candidate.transformType == transformTypeIntegrity) &&
-			!(isKeyExchangeTransformType(candidate.transformType) && candidate.id == transformIDKeyExchangeNone)
-	})
-	return selected, nil
+	return transforms, true
 }
 
 type proposalConstraint struct {
@@ -238,7 +226,7 @@ func selectProposalWithKeyExchange(localProposals []proposal, peerProposals []pr
 }
 
 func matchProposalTransforms(local []transform, peer []transform, protocol protocolID, constraint proposalConstraint) ([]transform, bool) {
-	if transformsHaveMixedEncryptionFamilies(peer) || slices.ContainsFunc(peer, func(candidate transform) bool {
+	if slices.ContainsFunc(peer, func(candidate transform) bool {
 		return candidate.transformType < transformTypeEncryption || candidate.transformType > transformTypeAdditionalKeyExchange7
 	}) {
 		return nil, false
@@ -380,7 +368,16 @@ func cryptoEncryptionKeyLength(encryption transform) int {
 	if encryption.id == transformIDEncryptionChaCha20Poly1305 {
 		return chacha20poly1305.KeySize
 	}
-	return int(binary.BigEndian.Uint16(encryption.attributes[0].value)) / 8
+	return transformKeyLength(encryption) / 8
+}
+
+func transformKeyLength(value transform) int {
+	for _, attribute := range value.attributes {
+		if attribute.attributeType == transformAttributeTypeKeyLength && len(attribute.value) == 2 {
+			return int(binary.BigEndian.Uint16(attribute.value))
+		}
+	}
+	return 0
 }
 
 func transformsOfType(transforms []transform, transformTypeValue transformType) []transform {
@@ -417,30 +414,9 @@ func cryptoTransformsEqual(left transform, right transform) bool {
 	if left.transformType != right.transformType || left.id != right.id {
 		return false
 	}
-	if left.transformType == transformTypeEncryption && left.id == transformIDEncryptionChaCha20Poly1305 {
-		return chaCha20Poly1305AttributesValid(left) && chaCha20Poly1305AttributesValid(right)
-	}
-	if len(left.attributes) != len(right.attributes) {
-		return false
-	}
-	return common.All(left.attributes, func(leftAttribute transformAttribute) bool {
-		return slices.ContainsFunc(right.attributes, func(rightAttribute transformAttribute) bool {
-			return leftAttribute.attributeType == rightAttribute.attributeType && leftAttribute.typeValue == rightAttribute.typeValue && bytes.Equal(leftAttribute.value, rightAttribute.value)
-		})
-	})
-}
-
-func chaCha20Poly1305AttributesValid(encryption transform) bool {
-	switch len(encryption.attributes) {
-	case 0:
-		return true
-	case 1:
-		attribute := encryption.attributes[0]
-		return attribute.attributeType == transformAttributeTypeKeyLength && attribute.typeValue && len(attribute.value) == 2 &&
-			int(binary.BigEndian.Uint16(attribute.value)) == chacha20poly1305.KeySize*8
-	default:
-		return false
-	}
+	return left.transformType != transformTypeEncryption ||
+		left.id == transformIDEncryptionChaCha20Poly1305 ||
+		transformKeyLength(left) == transformKeyLength(right)
 }
 
 func cloneCryptoTransform(source transform) transform {

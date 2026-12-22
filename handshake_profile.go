@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
 	"time"
 
 	"github.com/sagernet/sing/common"
@@ -86,11 +85,11 @@ func newInitiatorProfile(options ClientOptions, policy *proposalPolicy) (*initia
 	switch {
 	case usesCertificate:
 		profile.method = initiatorAuthenticationCertificate
-		profile.certificate, err = loadIKECredentials(authentication.Certificate, authentication.Key, x509.ExtKeyUsageClientAuth)
+		profile.certificate, err = loadIKECredentials(authentication.Certificate, authentication.Key)
 		if err != nil {
 			return nil, E.Cause(err, "load client certificate")
 		}
-		profile.localIdentity, err = buildCertificateLocalIdentity(profile.certificate.Leaf, options.LocalID, nil, payloadTypeIdentificationInitiator)
+		profile.localIdentity, err = buildCertificateLocalIdentity(profile.certificate.Leaf, profile.localIdentity, nil, payloadTypeIdentificationInitiator)
 		if err != nil {
 			return nil, E.Cause(err, "derive client identity from certificate")
 		}
@@ -152,20 +151,18 @@ func newResponderProfile(options ServerOptions, policy *proposalPolicy) (*respon
 	if err != nil {
 		return nil, err
 	}
-	profile.certificates, err = newServerCertificateSource(options.Certificate, options.Key, options.GetCertificate, options.LocalID)
+	if options.LocalID != "" {
+		profile.localIdentity, err = buildIdentificationPayload(payloadTypeIdentificationResponder, options.LocalID)
+		if err != nil {
+			return nil, E.Cause(err, "parse local ID")
+		}
+	}
+	profile.certificates, err = newServerCertificateSource(options.Certificate, options.Key, options.GetCertificate, profile.localIdentity)
 	if err != nil {
 		return nil, err
 	}
-	if profile.certificates == nil {
-		if usesCertificateAuthentication || usesMSCHAPv2 || usesEAPTLS {
-			return nil, E.New("client certificate and EAP authentication require a server certificate")
-		}
-		if options.LocalID != "" {
-			profile.localIdentity, err = buildIdentificationPayload(payloadTypeIdentificationResponder, options.LocalID)
-			if err != nil {
-				return nil, E.Cause(err, "parse local ID")
-			}
-		}
+	if profile.certificates == nil && (usesCertificateAuthentication || usesMSCHAPv2 || usesEAPTLS) {
+		return nil, E.New("client certificate and EAP authentication require a server certificate")
 	}
 	if usesCertificateAuthentication {
 		profile.clientTrust, err = loadCertificateTrust(authentication.ClientCertificateAuthority, nil)
@@ -187,9 +184,6 @@ func newResponderProfile(options ServerOptions, policy *proposalPolicy) (*respon
 		if err != nil {
 			return nil, E.Cause(err, "load EAP-TLS client certificate authority")
 		}
-		if profile.certificates.static != nil && !certificatePermitsExtKeyUsage(profile.certificates.static.Leaf, x509.ExtKeyUsageServerAuth) {
-			return nil, E.New("EAP-TLS server certificate extended key usage does not permit TLS server authentication")
-		}
 	}
 	return profile, nil
 }
@@ -208,7 +202,7 @@ func (p *responderProfile) eapMethods(certificate *tls.Certificate) []eapServerM
 		constructors = append(constructors, eapServerMethodConstructor{
 			methodType: eapTypeTLS,
 			newMethod: func() (eapServerMethod, error) {
-				return newEAPTLSServer(certificate, p.eapTLSTrust, p.timeFunc)
+				return newEAPTLSServer(certificate, p.eapTLSTrust, p.timeFunc), nil
 			},
 		})
 	}

@@ -100,8 +100,6 @@ func (c *kemChain) acceptPrimary(methods keyExchangeMethods, peerKeyExchange *ke
 		if err != nil {
 			return err
 		}
-	} else if peerKeyExchange != nil {
-		return E.New("response contains a KE payload although no key exchange was selected")
 	}
 	c.primary = methods.primary
 	c.local = nil
@@ -217,13 +215,10 @@ func (c *kemChain) acceptLink(link *notifyPayload) error {
 		return nil
 	}
 	if c.done() {
-		if link != nil {
-			return E.New("unexpected ADDITIONAL_KEY_EXCHANGE notification after the last key exchange")
-		}
 		c.link = nil
 		return nil
 	}
-	if link == nil {
+	if link == nil || len(link.data) == 0 {
 		return E.New("missing ADDITIONAL_KEY_EXCHANGE notification")
 	}
 	c.link = link.data
@@ -241,25 +236,9 @@ func (c *kemChain) renewLink() {
 
 func extractKEMChainPayloads(payloads []payloadBody, method transformID) (*keyExchangePayload, *notifyPayload, error) {
 	var peerKeyExchange *keyExchangePayload
-	var link *notifyPayload
 	for _, payload := range payloads {
-		switch body := payload.(type) {
-		case *keyExchangePayload:
-			if peerKeyExchange != nil {
-				return nil, nil, E.New("multiple KE payloads in additional key exchange")
-			}
+		if body, isKeyExchange := payload.(*keyExchangePayload); isKeyExchange {
 			peerKeyExchange = body
-		case *notifyPayload:
-			if body.notificationType != notificationTypeAdditionalKeyExchange {
-				continue
-			}
-			if link != nil {
-				return nil, nil, E.New("multiple ADDITIONAL_KEY_EXCHANGE notifications")
-			}
-			if body.protocolID != protocolIDNone || len(body.spi) != 0 || len(body.data) == 0 {
-				return nil, nil, E.New("invalid ADDITIONAL_KEY_EXCHANGE notification")
-			}
-			link = body
 		}
 	}
 	if peerKeyExchange == nil {
@@ -268,5 +247,5 @@ func extractKEMChainPayloads(payloads []payloadBody, method transformID) (*keyEx
 	if transformID(peerKeyExchange.diffieHellmanGroup) != method {
 		return nil, nil, E.New("additional key exchange KE payload does not match the negotiated method: ", peerKeyExchange.diffieHellmanGroup, " != ", uint16(method))
 	}
-	return peerKeyExchange, link, nil
+	return peerKeyExchange, findNotification(payloads, notificationTypeAdditionalKeyExchange), nil
 }

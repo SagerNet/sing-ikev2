@@ -2,7 +2,6 @@ package ikev2
 
 import (
 	"crypto/tls"
-	"crypto/x509"
 	"time"
 
 	E "github.com/sagernet/sing/common/exceptions"
@@ -24,23 +23,26 @@ type eapTLSServer struct {
 	session       *eapTLSSession
 	sender        eapTLSFragmentSender
 	receiver      eapTLSFragmentReceiver
-	messageCount  int
 	key           [eapTLSMasterSessionKeySize]byte
 	peerIdentity  string
 }
 
-func newEAPTLSServer(certificate *tls.Certificate, clientTrust *certificateTrust, timeFunc func() time.Time) (*eapTLSServer, error) {
-	if !certificatePermitsExtKeyUsage(certificate.Leaf, x509.ExtKeyUsageServerAuth) {
-		return nil, E.New("EAP-TLS server certificate extended key usage does not permit TLS server authentication")
-	}
+func newEAPTLSServer(certificate *tls.Certificate, clientTrust *certificateTrust, timeFunc func() time.Time) *eapTLSServer {
 	return &eapTLSServer{configuration: &tls.Config{
-		Certificates:           []tls.Certificate{*certificate},
-		ClientAuth:             tls.RequireAndVerifyClientCert,
-		ClientCAs:              clientTrust.roots,
+		Certificates: []tls.Certificate{*certificate},
+		ClientAuth:   tls.RequireAnyClientCert,
+		ClientCAs:    clientTrust.roots,
+		VerifyConnection: func(state tls.ConnectionState) error {
+			err := verifyCertificateChain(state.PeerCertificates, clientTrust, "", timeFunc)
+			if err != nil {
+				return E.Cause(err, "verify EAP-TLS client certificate chain")
+			}
+			return nil
+		},
 		MinVersion:             tls.VersionTLS12,
 		SessionTicketsDisabled: true,
 		Time:                   timeFunc,
-	}}, nil
+	}}
 }
 
 func (s *eapTLSServer) start(identifier uint8) (eapServerResult, error) {
@@ -65,13 +67,6 @@ func (s *eapTLSServer) process(response *eapPacket) (eapServerResult, error) {
 	if s.state == eapTLSServerStateComplete || s.state == eapTLSServerStateRejected {
 		return eapServerResult{}, E.New("EAP-TLS server exchange is finished")
 	}
-	if response.identifier != s.identifier {
-		return eapServerResult{}, E.New("unexpected EAP response identifier: ", response.identifier)
-	}
-	s.messageCount++
-	if s.messageCount > eapTLSMaximumMessageCount {
-		return eapServerResult{}, E.New("EAP-TLS exchange exceeds ", eapTLSMaximumMessageCount, " messages")
-	}
 	switch s.state {
 	case eapTLSServerStateExpectHandshake:
 		return s.processHandshakeResponse(response)
@@ -86,7 +81,7 @@ func (s *eapTLSServer) processHandshakeResponse(response *eapPacket) (eapServerR
 		return eapServerResult{}, err
 	}
 	if s.sender.hasPending() {
-		if !packet.isAcknowledgement() {
+		if len(packet.data) != 0 {
 			return eapServerResult{}, E.New("expected EAP-TLS fragment acknowledgement")
 		}
 		return s.sendFragment()
@@ -113,10 +108,8 @@ func (s *eapTLSServer) processHandshakeResponse(response *eapPacket) (eapServerR
 		s.sender.reset(outbound)
 		return s.sendFragment()
 	}
-	err = s.completeHandshake()
-	if err != nil {
-		return eapServerResult{}, err
-	}
+	s.peerIdentity = certificatePeerIdentity(s.session.conn.ConnectionState().PeerCertificates[0], nil)
+	copy(s.key[:], s.session.masterSessionKey())
 	if len(outbound) == 0 {
 		return s.succeed()
 	}
@@ -131,26 +124,12 @@ func (s *eapTLSServer) processFinalResponse(response *eapPacket) (eapServerResul
 		return eapServerResult{}, err
 	}
 	if s.sender.hasPending() {
-		if !packet.isAcknowledgement() {
+		if len(packet.data) != 0 {
 			return eapServerResult{}, E.New("expected EAP-TLS fragment acknowledgement")
 		}
 		return s.sendFragment()
 	}
 	return s.succeed()
-}
-
-func (s *eapTLSServer) completeHandshake() error {
-	state := s.session.conn.ConnectionState()
-	if len(state.PeerCertificates) == 0 {
-		return E.New("EAP-TLS peer did not present a certificate")
-	}
-	peerIdentity, err := buildCertificateLocalIdentity(state.PeerCertificates[0], "", nil, payloadTypeIdentificationInitiator)
-	if err != nil {
-		return E.Cause(err, "derive EAP-TLS peer identity")
-	}
-	s.peerIdentity = identificationText(peerIdentity)
-	copy(s.key[:], s.session.masterSessionKey())
-	return nil
 }
 
 func (s *eapTLSServer) sendFragment() (eapServerResult, error) {

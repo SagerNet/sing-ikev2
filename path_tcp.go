@@ -217,19 +217,22 @@ func (p *tcpPath) readStreamPrefix() error {
 }
 
 func (p *tcpPath) readFrame(options pathReadOptions) (*buf.Buffer, error) {
-	var lengthBytes [ikeTCPLengthSize]byte
-	_, err := io.ReadFull(p.reader, lengthBytes[:])
-	if err != nil {
-		return nil, err
-	}
-	frameLength := int(binary.BigEndian.Uint16(lengthBytes[:])) - ikeTCPLengthSize
-	if frameLength <= 0 {
-		return nil, E.New("invalid IKE TCP frame length: ", frameLength+ikeTCPLengthSize)
+	var frameLength int
+	for frameLength == 0 {
+		var lengthBytes [ikeTCPLengthSize]byte
+		_, err := io.ReadFull(p.reader, lengthBytes[:])
+		if err != nil {
+			return nil, err
+		}
+		frameLength = int(binary.BigEndian.Uint16(lengthBytes[:])) - ikeTCPLengthSize
+		if frameLength < 0 {
+			return nil, E.New("invalid IKE TCP frame length: ", frameLength+ikeTCPLengthSize)
+		}
 	}
 	frontHeadroom := max(0, options.incomingHeadroom()-espMinimumHeaderLength)
 	buffer := buf.NewSize(frontHeadroom + frameLength)
 	buffer.Advance(frontHeadroom)
-	_, err = buffer.ReadFullFrom(p.reader, frameLength)
+	_, err := buffer.ReadFullFrom(p.reader, frameLength)
 	if err != nil {
 		buffer.Release()
 		return nil, err

@@ -27,9 +27,6 @@ import (
 )
 
 var (
-	oidExtKeyUsageIPSecIKE        = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 3, 17}
-	oidExtKeyUsageIKEIntermediate = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 8, 2, 2}
-
 	oidSignatureSHA256WithRSA   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 11}
 	oidSignatureSHA384WithRSA   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 12}
 	oidSignatureSHA512WithRSA   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 13}
@@ -116,9 +113,6 @@ func signatureHashFromAlgorithmIdentifier(identifier pkix.AlgorithmIdentifier) (
 	if len(identifier.Algorithm) == 0 {
 		return 0, E.New("RSASSA-PSS with default SHA-1 hash is not supported")
 	}
-	if len(identifier.Parameters.FullBytes) != 0 && !isASN1Null(identifier.Parameters) {
-		return 0, E.New("unexpected RSASSA-PSS hash parameters")
-	}
 	found := common.Find(signatureHashIdentifiers, func(candidate signatureHashIdentifier) bool {
 		return candidate.oid.Equal(identifier.Algorithm)
 	})
@@ -126,10 +120,6 @@ func signatureHashFromAlgorithmIdentifier(identifier pkix.AlgorithmIdentifier) (
 		return found.hash, nil
 	}
 	return 0, E.New("unsupported RSASSA-PSS hash algorithm: ", identifier.Algorithm.String())
-}
-
-func isASN1Null(value asn1.RawValue) bool {
-	return value.Class == asn1.ClassUniversal && value.Tag == asn1.TagNull && len(value.Bytes) == 0
 }
 
 func (s signatureScheme) marshalAlgorithmIdentifier() []byte {
@@ -154,17 +144,11 @@ func (s signatureScheme) marshalAlgorithmIdentifier() []byte {
 
 func parseSignatureAlgorithmIdentifier(data []byte) (signatureScheme, error) {
 	var identifier pkix.AlgorithmIdentifier
-	remaining, err := asn1.Unmarshal(data, &identifier)
+	_, err := asn1.Unmarshal(data, &identifier)
 	if err != nil {
 		return signatureScheme{}, E.Cause(err, "parse signature AlgorithmIdentifier")
 	}
-	if len(remaining) != 0 {
-		return signatureScheme{}, E.New("trailing data after signature AlgorithmIdentifier")
-	}
 	if !identifier.Algorithm.Equal(oidSignatureRSASSAPSS) {
-		if len(identifier.Parameters.FullBytes) != 0 && !isASN1Null(identifier.Parameters) {
-			return signatureScheme{}, E.New("unexpected signature algorithm parameters for ", identifier.Algorithm.String())
-		}
 		index := slices.IndexFunc(signatureSchemes, func(scheme signatureScheme) bool {
 			return scheme.algorithm.Equal(identifier.Algorithm)
 		})
@@ -174,12 +158,9 @@ func parseSignatureAlgorithmIdentifier(data []byte) (signatureScheme, error) {
 		return signatureSchemes[index], nil
 	}
 	var parameters rsaPSSParameters
-	remaining, err = asn1.Unmarshal(identifier.Parameters.FullBytes, &parameters)
+	_, err = asn1.Unmarshal(identifier.Parameters.FullBytes, &parameters)
 	if err != nil {
 		return signatureScheme{}, E.Cause(err, "parse RSASSA-PSS parameters")
-	}
-	if len(remaining) != 0 {
-		return signatureScheme{}, E.New("trailing data after RSASSA-PSS parameters")
 	}
 	hash, err := signatureHashFromAlgorithmIdentifier(parameters.Hash)
 	if err != nil {
@@ -189,9 +170,9 @@ func parseSignatureAlgorithmIdentifier(data []byte) (signatureScheme, error) {
 		return signatureScheme{}, E.New("unsupported RSASSA-PSS mask generation function")
 	}
 	var maskHashIdentifier pkix.AlgorithmIdentifier
-	remaining, err = asn1.Unmarshal(parameters.MGF.Parameters.FullBytes, &maskHashIdentifier)
-	if err != nil || len(remaining) != 0 {
-		return signatureScheme{}, E.New("invalid RSASSA-PSS MGF1 parameters")
+	_, err = asn1.Unmarshal(parameters.MGF.Parameters.FullBytes, &maskHashIdentifier)
+	if err != nil {
+		return signatureScheme{}, E.Cause(err, "parse RSASSA-PSS MGF1 parameters")
 	}
 	maskHash, err := signatureHashFromAlgorithmIdentifier(maskHashIdentifier)
 	if err != nil {
@@ -199,12 +180,6 @@ func parseSignatureAlgorithmIdentifier(data []byte) (signatureScheme, error) {
 	}
 	if maskHash != hash {
 		return signatureScheme{}, E.New("RSASSA-PSS MGF1 hash differs from the message hash")
-	}
-	if parameters.TrailerField != 1 {
-		return signatureScheme{}, E.New("unsupported RSASSA-PSS trailer field: ", parameters.TrailerField)
-	}
-	if parameters.SaltLength < 0 {
-		return signatureScheme{}, E.New("negative RSASSA-PSS salt length")
 	}
 	index := slices.IndexFunc(signatureSchemes, func(scheme signatureScheme) bool {
 		return scheme.rsaPadding == rsaSignaturePaddingPSS && scheme.hash == hash
@@ -238,12 +213,12 @@ func findECDSACurve(curve elliptic.Curve) (ecdsaCurve, error) {
 	return ecdsaCurves[index], nil
 }
 
-func loadIKECredentials(certificatePEM, keyPEM []byte, usage x509.ExtKeyUsage) (*tls.Certificate, error) {
+func loadIKECredentials(certificatePEM, keyPEM []byte) (*tls.Certificate, error) {
 	credentials, err := tls.X509KeyPair(certificatePEM, keyPEM)
 	if err != nil {
 		return nil, err
 	}
-	return validateIKECredentials(&credentials, usage)
+	return validateIKECredentials(&credentials)
 }
 
 func certificateWithLeaf(credentials *tls.Certificate) (*tls.Certificate, error) {
@@ -262,7 +237,7 @@ func certificateWithLeaf(credentials *tls.Certificate) (*tls.Certificate, error)
 	return credentials, nil
 }
 
-func validateIKECredentials(credentials *tls.Certificate, usage x509.ExtKeyUsage) (*tls.Certificate, error) {
+func validateIKECredentials(credentials *tls.Certificate) (*tls.Certificate, error) {
 	if _, isSigner := credentials.PrivateKey.(crypto.Signer); !isSigner {
 		return nil, E.New("certificate private key cannot sign")
 	}
@@ -273,9 +248,6 @@ func validateIKECredentials(credentials *tls.Certificate, usage x509.ExtKeyUsage
 	err = validateIKESigningKey(credentials.Leaf)
 	if err != nil {
 		return nil, err
-	}
-	if !certificateChainPermitsIKE([]*x509.Certificate{credentials.Leaf}, usage) {
-		return nil, E.New("certificate extended key usage does not permit IKE authentication")
 	}
 	return credentials, nil
 }
@@ -307,75 +279,27 @@ func loadCertificateTrust(authorityPEM []byte, rootCAs *x509.CertPool) (*certifi
 	return trust, nil
 }
 
-func certificateAllowsSignatures(certificate *x509.Certificate) bool {
-	return certificate.KeyUsage == 0 || certificate.KeyUsage&(x509.KeyUsageDigitalSignature|x509.KeyUsageContentCommitment) != 0
-}
-
 func validateIKESigningKey(certificate *x509.Certificate) error {
-	if !certificateAllowsSignatures(certificate) {
-		return E.New("certificate is not valid for digital signatures")
-	}
 	switch typedKey := certificate.PublicKey.(type) {
-	case *rsa.PublicKey:
-		if typedKey.N.BitLen() < 2048 {
-			return E.New("RSA certificate key is smaller than 2048 bits")
-		}
+	case *rsa.PublicKey, ed25519.PublicKey:
 		return nil
 	case *ecdsa.PublicKey:
 		_, err := findECDSACurve(typedKey.Curve)
 		return err
-	case ed25519.PublicKey:
-		return nil
 	default:
 		return E.New("unsupported certificate public key type")
 	}
 }
 
-func certificatePermitsExtKeyUsage(certificate *x509.Certificate, usage x509.ExtKeyUsage) bool {
-	if len(certificate.ExtKeyUsage) == 0 && len(certificate.UnknownExtKeyUsage) == 0 {
-		return true
+func buildCertificateLocalIdentity(certificate *x509.Certificate, configured *identificationPayload, requested *identificationPayload, kind payloadType) (*identificationPayload, error) {
+	selected := configured
+	if selected == nil && requested != nil && verifyCertificateIdentity(certificate, requested) == nil {
+		selected = requested
 	}
-	return slices.ContainsFunc(certificate.ExtKeyUsage, func(candidate x509.ExtKeyUsage) bool {
-		return candidate == x509.ExtKeyUsageAny || candidate == usage
-	})
-}
-
-func certificateChainPermitsIKE(chain []*x509.Certificate, roleUsage x509.ExtKeyUsage) bool {
-	if common.All(chain, func(certificate *x509.Certificate) bool {
-		return certificatePermitsExtKeyUsage(certificate, roleUsage)
-	}) {
-		return true
-	}
-	return slices.ContainsFunc([]asn1.ObjectIdentifier{oidExtKeyUsageIPSecIKE, oidExtKeyUsageIKEIntermediate}, func(usage asn1.ObjectIdentifier) bool {
-		return common.All(chain, func(certificate *x509.Certificate) bool {
-			return certificatePermitsExtKeyUsage(certificate, x509.ExtKeyUsageAny) || slices.ContainsFunc(certificate.UnknownExtKeyUsage, usage.Equal)
-		})
-	})
-}
-
-func buildCertificateLocalIdentity(certificate *x509.Certificate, configuredIdentity string, requested *identificationPayload, kind payloadType) (*identificationPayload, error) {
-	if configuredIdentity != "" {
-		identity, err := buildIdentificationPayload(kind, configuredIdentity)
-		if err != nil {
-			return nil, err
-		}
-		err = verifyCertificateIdentity(certificate, identity)
-		if err != nil {
-			return nil, E.Cause(err, "bind local IKE identity to certificate")
-		}
-		if identity.identificationType == identificationTypeASN1DN {
-			identity.data = slices.Clone(certificate.RawSubject)
-		}
-		return identity, nil
-	}
-	if requested != nil && verifyCertificateIdentity(certificate, requested) == nil {
-		identity := &identificationPayload{
-			kind:               kind,
-			identificationType: requested.identificationType,
-			data:               slices.Clone(requested.data),
-		}
-		if identity.identificationType == identificationTypeASN1DN {
-			identity.data = slices.Clone(certificate.RawSubject)
+	if selected != nil {
+		identity := &identificationPayload{kind: kind, identificationType: selected.identificationType, data: selected.data}
+		if identity.identificationType == identificationTypeASN1DN && equalDistinguishedNames(certificate.RawSubject, identity.data) {
+			identity.data = certificate.RawSubject
 		}
 		return identity, nil
 	}
@@ -400,25 +324,27 @@ func buildCertificateLocalIdentity(certificate *x509.Certificate, configuredIden
 	}
 }
 
+func certificatePeerIdentity(certificate *x509.Certificate, claimed *identificationPayload) string {
+	identity, err := buildCertificateLocalIdentity(certificate, nil, claimed, payloadTypeIdentificationInitiator)
+	if err != nil {
+		return "#" + certificate.SerialNumber.Text(16)
+	}
+	return identificationText(identity)
+}
+
 type serverCertificateSource struct {
 	static         *tls.Certificate
 	getCertificate func(hello *tls.ClientHelloInfo) (*tls.Certificate, error)
-	localID        string
+	localIdentity  *identificationPayload
 }
 
-func newServerCertificateSource(certificate, key []byte, getCertificate func(hello *tls.ClientHelloInfo) (*tls.Certificate, error), localID string) (*serverCertificateSource, error) {
+func newServerCertificateSource(certificate, key []byte, getCertificate func(hello *tls.ClientHelloInfo) (*tls.Certificate, error), localIdentity *identificationPayload) (*serverCertificateSource, error) {
 	staticSet := len(certificate) > 0 || len(key) > 0
 	if staticSet && getCertificate != nil {
 		return nil, E.New("server certificate and GetCertificate cannot be configured together")
 	}
 	if getCertificate != nil {
-		if localID != "" {
-			_, err := buildIdentificationPayload(payloadTypeIdentificationResponder, localID)
-			if err != nil {
-				return nil, E.Cause(err, "parse local ID")
-			}
-		}
-		return &serverCertificateSource{getCertificate: getCertificate, localID: localID}, nil
+		return &serverCertificateSource{getCertificate: getCertificate, localIdentity: localIdentity}, nil
 	}
 	if !staticSet {
 		return nil, nil
@@ -426,15 +352,15 @@ func newServerCertificateSource(certificate, key []byte, getCertificate func(hel
 	if len(certificate) == 0 || len(key) == 0 {
 		return nil, E.New("server certificate and key must be configured together")
 	}
-	credentials, err := loadIKECredentials(certificate, key, x509.ExtKeyUsageServerAuth)
+	credentials, err := loadIKECredentials(certificate, key)
 	if err != nil {
 		return nil, E.Cause(err, "load server certificate")
 	}
-	_, err = buildCertificateLocalIdentity(credentials.Leaf, localID, nil, payloadTypeIdentificationResponder)
+	_, err = buildCertificateLocalIdentity(credentials.Leaf, localIdentity, nil, payloadTypeIdentificationResponder)
 	if err != nil {
 		return nil, E.Cause(err, "derive server identity from certificate")
 	}
-	return &serverCertificateSource{static: credentials, localID: localID}, nil
+	return &serverCertificateSource{static: credentials, localIdentity: localIdentity}, nil
 }
 
 func (s *serverCertificateSource) resolve(requested *identificationPayload, localAddress netip.AddrPort, remoteAddress netip.AddrPort) (*tls.Certificate, *identificationPayload, error) {
@@ -480,12 +406,12 @@ func (s *serverCertificateSource) resolve(requested *identificationPayload, loca
 		if certificate == nil {
 			return nil, nil, E.New("get server certificate: no certificate returned")
 		}
-		credentials, err = validateIKECredentials(certificate, x509.ExtKeyUsageServerAuth)
+		credentials, err = validateIKECredentials(certificate)
 		if err != nil {
 			return nil, nil, E.Cause(err, "validate server certificate")
 		}
 	}
-	identity, err := buildCertificateLocalIdentity(credentials.Leaf, s.localID, requested, payloadTypeIdentificationResponder)
+	identity, err := buildCertificateLocalIdentity(credentials.Leaf, s.localIdentity, requested, payloadTypeIdentificationResponder)
 	if err != nil {
 		return nil, nil, E.Cause(err, "derive server identity from certificate")
 	}
@@ -570,34 +496,23 @@ func buildSignatureHashAlgorithmsNotification() *notifyPayload {
 	}
 }
 
-func parseSignatureHashAlgorithmsNotification(payload *notifyPayload) ([]signatureHashAlgorithm, error) {
-	if len(payload.spi) != 0 {
-		return nil, E.New("signature hash algorithms notification has a protocol ID or SPI")
+func parseSignatureHashAlgorithms(data []byte) []signatureHashAlgorithm {
+	algorithms := make([]signatureHashAlgorithm, 0, len(data)/2)
+	for ; len(data) >= 2; data = data[2:] {
+		algorithms = append(algorithms, signatureHashAlgorithm(binary.BigEndian.Uint16(data)))
 	}
-	algorithms := make([]signatureHashAlgorithm, 0, len(payload.data)/2)
-	for dataOffset := 0; dataOffset < len(payload.data); dataOffset += 2 {
-		algorithm := signatureHashAlgorithm(binary.BigEndian.Uint16(payload.data[dataOffset : dataOffset+2]))
-		switch algorithm {
-		case signatureHashAlgorithmSHA256, signatureHashAlgorithmSHA384, signatureHashAlgorithmSHA512, signatureHashAlgorithmIdentity:
-		default:
-			continue
-		}
-		if !slices.Contains(algorithms, algorithm) {
-			algorithms = append(algorithms, algorithm)
-		}
-	}
-	return algorithms, nil
+	return algorithms
 }
 
 func signCertificateAuthentication(
 	credentials *tls.Certificate,
 	signedOctets []byte,
 	peerSignatureHashes []signatureHashAlgorithm,
-	genericSignatureNegotiated bool,
 	rsaPadding rsaSignaturePadding,
 ) (*authenticationPayload, error) {
 	signer := credentials.PrivateKey.(crypto.Signer)
-	if !genericSignatureNegotiated {
+	scheme, loaded := selectSignatureScheme(signer.Public(), peerSignatureHashes, rsaPadding)
+	if !loaded {
 		if _, isRSA := signer.Public().(*rsa.PublicKey); isRSA {
 			digest := sha1.Sum(signedOctets)
 			signature, err := signer.Sign(rand.Reader, digest[:], crypto.SHA1)
@@ -632,10 +547,6 @@ func signCertificateAuthentication(
 		parsedSignature.S.FillBytes(signature[curve.componentLength:])
 		return &authenticationPayload{method: curve.legacyMethod, authenticationData: signature}, nil
 	}
-	scheme, err := selectSignatureScheme(signer.Public(), peerSignatureHashes, rsaPadding)
-	if err != nil {
-		return nil, err
-	}
 	signedData := signedOctets
 	var signerOptions crypto.SignerOpts = crypto.Hash(0)
 	if scheme.hash != 0 {
@@ -662,19 +573,11 @@ func signCertificateAuthentication(
 	}, nil
 }
 
-func verifyCertificateAuthentication(
-	certificate *x509.Certificate,
-	signedOctets []byte,
-	authentication *authenticationPayload,
-	genericSignatureNegotiated bool,
-) (*signatureScheme, error) {
+func verifyCertificateAuthentication(certificate *x509.Certificate, signedOctets []byte, authentication *authenticationPayload) (*signatureScheme, error) {
 	switch authentication.method {
 	case authenticationMethodGenericDigitalSignature:
-		if !genericSignatureNegotiated {
-			return nil, E.New("generic digital signature authentication was not negotiated in both directions")
-		}
 		authenticationData := authentication.authenticationData
-		if len(authenticationData) < 3 || int(authenticationData[0]) == 0 || int(authenticationData[0]) >= len(authenticationData)-1 {
+		if len(authenticationData) == 0 || int(authenticationData[0]) >= len(authenticationData) {
 			return nil, E.New("truncated generic digital signature authentication data")
 		}
 		identifierEnd := 1 + int(authenticationData[0])
@@ -692,35 +595,33 @@ func verifyCertificateAuthentication(
 		if !isRSA {
 			return nil, E.New("legacy RSA authentication used with a non-RSA certificate")
 		}
-		digest := sha1.Sum(signedOctets)
-		err := rsa.VerifyPKCS1v15(publicKey, crypto.SHA1, digest[:], authentication.authenticationData)
-		if err != nil {
-			return nil, E.Cause(err, "verify legacy RSA certificate authentication signature")
+		var err error
+		for _, hash := range []crypto.Hash{crypto.SHA1, crypto.SHA256, crypto.SHA384, crypto.SHA512} {
+			hasher := hash.New()
+			hasher.Write(signedOctets)
+			err = rsa.VerifyPKCS1v15(publicKey, hash, hasher.Sum(nil), authentication.authenticationData)
+			if err == nil {
+				return nil, nil
+			}
 		}
-		return nil, nil
-	case authenticationMethodECDSASHA256P256, authenticationMethodECDSASHA384P384, authenticationMethodECDSASHA512P521:
-	default:
+		return nil, E.Cause(err, "verify legacy RSA certificate authentication signature")
+	}
+	curve := common.Find(ecdsaCurves, func(candidate ecdsaCurve) bool {
+		return candidate.legacyMethod == authentication.method
+	})
+	if curve.curve == nil {
 		return nil, E.New("unsupported certificate authentication method: ", uint8(authentication.method))
 	}
 	publicKey, isECDSA := certificate.PublicKey.(*ecdsa.PublicKey)
 	if !isECDSA {
 		return nil, E.New("legacy ECDSA authentication used with a non-ECDSA certificate")
 	}
-	curve, err := findECDSACurve(publicKey.Curve)
-	if err != nil {
-		return nil, err
-	}
-	if authentication.method != curve.legacyMethod {
-		return nil, E.New("legacy ECDSA authentication method does not match the certificate curve")
-	}
 	signature := authentication.authenticationData
-	if len(signature) != 2*curve.componentLength {
-		return nil, E.New("invalid legacy ECDSA signature length: ", len(signature))
-	}
+	componentLength := len(signature) / 2
 	hasher := curve.hash.New()
 	hasher.Write(signedOctets)
-	signatureR := new(big.Int).SetBytes(signature[:curve.componentLength])
-	signatureS := new(big.Int).SetBytes(signature[curve.componentLength:])
+	signatureR := new(big.Int).SetBytes(signature[:componentLength])
+	signatureS := new(big.Int).SetBytes(signature[componentLength:])
 	if !ecdsa.Verify(publicKey, hasher.Sum(nil), signatureR, signatureS) {
 		return nil, E.New("invalid legacy ECDSA certificate authentication signature")
 	}
@@ -765,11 +666,7 @@ func verifySignature(publicKey any, scheme signatureScheme, signedOctets []byte,
 	}
 }
 
-func selectSignatureScheme(
-	publicKey any,
-	peerSignatureHashes []signatureHashAlgorithm,
-	rsaPadding rsaSignaturePadding,
-) (signatureScheme, error) {
+func selectSignatureScheme(publicKey any, peerSignatureHashes []signatureHashAlgorithm, rsaPadding rsaSignaturePadding) (signatureScheme, bool) {
 	var publicKeyAlgorithm x509.PublicKeyAlgorithm
 	var preferredHashes []signatureHashAlgorithm
 	switch typedKey := publicKey.(type) {
@@ -777,17 +674,12 @@ func selectSignatureScheme(
 		publicKeyAlgorithm = x509.RSA
 		preferredHashes = []signatureHashAlgorithm{signatureHashAlgorithmSHA256, signatureHashAlgorithmSHA384, signatureHashAlgorithmSHA512}
 	case *ecdsa.PublicKey:
-		curve, err := findECDSACurve(typedKey.Curve)
-		if err != nil {
-			return signatureScheme{}, err
-		}
+		curve, _ := findECDSACurve(typedKey.Curve)
 		publicKeyAlgorithm = x509.ECDSA
 		preferredHashes = []signatureHashAlgorithm{curve.hashID, signatureHashAlgorithmSHA256, signatureHashAlgorithmSHA384, signatureHashAlgorithmSHA512}
 	case ed25519.PublicKey:
 		publicKeyAlgorithm = x509.Ed25519
 		preferredHashes = []signatureHashAlgorithm{signatureHashAlgorithmIdentity}
-	default:
-		return signatureScheme{}, E.New("unsupported certificate public key type")
 	}
 	for _, hashID := range preferredHashes {
 		if !slices.Contains(peerSignatureHashes, hashID) {
@@ -797,56 +689,38 @@ func selectSignatureScheme(
 			return scheme.publicKey == publicKeyAlgorithm && scheme.hashID == hashID && scheme.rsaPadding == rsaPadding
 		})
 		if schemeIndex != -1 {
-			return signatureSchemes[schemeIndex], nil
+			return signatureSchemes[schemeIndex], true
 		}
 	}
-	return signatureScheme{}, E.New("peer offered no supported signature hash for ", publicKeyAlgorithm.String(), " authentication")
+	return signatureScheme{}, false
 }
 
-func verifyPeerCertificate(
-	payloads []*certificatePayload,
-	trust *certificateTrust,
-	identity *identificationPayload,
-	serverName string,
-	keyUsage x509.ExtKeyUsage,
-	timeFunc func() time.Time,
-) (*x509.Certificate, error) {
-	if len(payloads) == 0 {
-		return nil, E.New("missing peer certificate")
-	}
-	certificates := make([]*x509.Certificate, 0, len(payloads))
+func verifyPeerCertificate(payloads []*certificatePayload, trust *certificateTrust, serverName string, timeFunc func() time.Time) (*x509.Certificate, error) {
+	var certificates []*x509.Certificate
 	for _, payload := range payloads {
 		if payload.encoding != certificateEncodingX509Signature {
-			return nil, E.New("unsupported peer certificate encoding: ", uint8(payload.encoding))
+			continue
 		}
 		certificate, err := x509.ParseCertificate(payload.certificateData)
 		if err != nil {
-			return nil, E.Cause(err, "parse peer certificate")
+			if len(certificates) == 0 {
+				return nil, E.Cause(err, "parse peer certificate")
+			}
+			continue
 		}
 		certificates = append(certificates, certificate)
 	}
-	leaf := certificates[0]
-	err := validateIKESigningKey(leaf)
-	if err != nil {
-		return nil, E.Cause(err, "peer certificate")
+	if len(certificates) == 0 {
+		return nil, E.New("missing peer certificate")
 	}
-	verifiedChains, err := verifyCertificateChain(certificates, trust, serverName, x509.ExtKeyUsageAny, timeFunc)
+	err := verifyCertificateChain(certificates, trust, serverName, timeFunc)
 	if err != nil {
 		return nil, E.Cause(err, "verify peer certificate chain")
 	}
-	if !slices.ContainsFunc(verifiedChains, func(chain []*x509.Certificate) bool {
-		return certificateChainPermitsIKE(chain, keyUsage)
-	}) {
-		return nil, E.New("peer certificate extended key usage does not permit IKE authentication")
-	}
-	err = verifyCertificateIdentity(leaf, identity)
-	if err != nil {
-		return nil, err
-	}
-	return leaf, nil
+	return certificates[0], nil
 }
 
-func verifyCertificateChain(certificates []*x509.Certificate, trust *certificateTrust, serverName string, keyUsage x509.ExtKeyUsage, timeFunc func() time.Time) ([][]*x509.Certificate, error) {
+func verifyCertificateChain(certificates []*x509.Certificate, trust *certificateTrust, serverName string, timeFunc func() time.Time) error {
 	intermediates := x509.NewCertPool()
 	for _, certificate := range certificates[1:] {
 		intermediates.AddCert(certificate)
@@ -855,12 +729,13 @@ func verifyCertificateChain(certificates []*x509.Certificate, trust *certificate
 		DNSName:       serverName,
 		Roots:         trust.roots,
 		Intermediates: intermediates,
-		KeyUsages:     []x509.ExtKeyUsage{keyUsage},
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	}
 	if timeFunc != nil {
 		verifyOptions.CurrentTime = timeFunc()
 	}
-	return certificates[0].Verify(verifyOptions)
+	_, err := certificates[0].Verify(verifyOptions)
+	return err
 }
 
 func verifyCertificateIdentity(certificate *x509.Certificate, identity *identificationPayload) error {

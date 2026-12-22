@@ -10,13 +10,11 @@ const (
 	eapTLSFlagLengthIncluded uint8 = 0x80
 	eapTLSFlagMoreFragments  uint8 = 0x40
 	eapTLSFlagStart          uint8 = 0x20
-	eapTLSFlagReservedMask   uint8 = 0x1f
 )
 
 const (
 	eapTLSFragmentSize         = 1024
 	eapTLSMaximumMessageLength = 64 * 1024
-	eapTLSMaximumMessageCount  = 64
 )
 
 type eapTLSPacket struct {
@@ -53,9 +51,6 @@ func parseEAPTLSPacket(packet *eapPacket) (*eapTLSPacket, error) {
 		identifier: packet.identifier,
 		flags:      packet.typeData[0],
 	}
-	if tlsPacket.flags&eapTLSFlagReservedMask != 0 {
-		return nil, E.New("EAP-TLS packet sets reserved flags: ", tlsPacket.flags)
-	}
 	payload := packet.typeData[1:]
 	if tlsPacket.flags&eapTLSFlagLengthIncluded != 0 {
 		if len(payload) < 4 {
@@ -66,10 +61,6 @@ func parseEAPTLSPacket(packet *eapPacket) (*eapTLSPacket, error) {
 	}
 	tlsPacket.data = payload
 	return tlsPacket, nil
-}
-
-func (p *eapTLSPacket) isAcknowledgement() bool {
-	return p.flags == 0 && len(p.data) == 0
 }
 
 type eapTLSFragmentSender struct {
@@ -108,42 +99,19 @@ func (s *eapTLSFragmentSender) next(code eapCode, identifier uint8) *eapPacket {
 }
 
 type eapTLSFragmentReceiver struct {
-	buffer         []byte
-	expectedLength uint32
-	receiving      bool
+	buffer []byte
 }
 
 func (r *eapTLSFragmentReceiver) accept(packet *eapTLSPacket) (bool, error) {
-	if packet.flags&eapTLSFlagLengthIncluded != 0 {
-		if r.receiving {
-			return false, E.New("EAP-TLS continuation fragment declares a message length")
-		}
-		if packet.messageLength > eapTLSMaximumMessageLength {
-			return false, E.New("EAP-TLS message length exceeds limit: ", packet.messageLength)
-		}
-		if uint32(len(packet.data)) > packet.messageLength {
-			return false, E.New("EAP-TLS fragment exceeds the declared message length")
-		}
-		r.expectedLength = packet.messageLength
-	}
 	if len(r.buffer)+len(packet.data) > eapTLSMaximumMessageLength {
 		return false, E.New("EAP-TLS message exceeds limit")
 	}
 	r.buffer = append(r.buffer, packet.data...)
-	if packet.flags&eapTLSFlagMoreFragments != 0 {
-		r.receiving = true
-		return false, nil
-	}
-	if r.expectedLength != 0 && uint32(len(r.buffer)) != r.expectedLength {
-		return false, E.New("EAP-TLS message length mismatch: ", len(r.buffer), " != ", r.expectedLength)
-	}
-	return true, nil
+	return packet.flags&eapTLSFlagMoreFragments == 0, nil
 }
 
 func (r *eapTLSFragmentReceiver) take() []byte {
 	message := r.buffer
 	r.buffer = nil
-	r.expectedLength = 0
-	r.receiving = false
 	return message
 }

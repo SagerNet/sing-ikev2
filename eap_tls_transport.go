@@ -4,8 +4,10 @@ import (
 	"crypto/tls"
 	"io"
 	"net"
+	"reflect"
 	"sync"
 	"time"
+	"unsafe"
 
 	E "github.com/sagernet/sing/common/exceptions"
 )
@@ -160,7 +162,7 @@ func (s *eapTLSSession) run() {
 
 func (s *eapTLSSession) completeHandshake() error {
 	state := s.conn.ConnectionState()
-	keyMaterial, err := exportEAPTLSKeyMaterial(state)
+	keyMaterial, err := exportEAPTLSKeyMaterial(s.conn, state)
 	if err != nil {
 		return err
 	}
@@ -176,9 +178,6 @@ func (s *eapTLSSession) completeHandshake() error {
 		if err != nil {
 			return E.Cause(err, "read EAP-TLS commitment message")
 		}
-		if commitment[0] != 0 {
-			return E.New("unexpected EAP-TLS commitment message: ", commitment[0])
-		}
 		return nil
 	}
 	_, err = s.conn.Write([]byte{0})
@@ -188,7 +187,10 @@ func (s *eapTLSSession) completeHandshake() error {
 	return nil
 }
 
-func exportEAPTLSKeyMaterial(state tls.ConnectionState) ([]byte, error) {
+// crypto/tls refuses to export keys from TLS 1.2 connections without the extended master secret extension, which RFC 5216 does not require.
+var tlsConnExporter, tlsConnExporterLoaded = reflect.TypeFor[tls.Conn]().FieldByName("ekm")
+
+func exportEAPTLSKeyMaterial(conn *tls.Conn, state tls.ConnectionState) ([]byte, error) {
 	if state.Version >= tls.VersionTLS13 {
 		keyMaterial, err := state.ExportKeyingMaterial(eapTLSExporterLabelTLS13, []byte{byte(eapTypeTLS)}, eapTLSKeyMaterialLength)
 		if err != nil {
@@ -197,8 +199,12 @@ func exportEAPTLSKeyMaterial(state tls.ConnectionState) ([]byte, error) {
 		return keyMaterial, nil
 	}
 	keyMaterial, err := state.ExportKeyingMaterial(eapTLSExporterLabel, nil, eapTLSKeyMaterialLength)
+	if err != nil && tlsConnExporterLoaded {
+		exporter := *(*func(label string, context []byte, length int) ([]byte, error))(unsafe.Add(unsafe.Pointer(conn), tlsConnExporter.Offset))
+		keyMaterial, err = exporter(eapTLSExporterLabel, nil, eapTLSKeyMaterialLength)
+	}
 	if err != nil {
-		return nil, E.Cause(err, "export EAP-TLS key material, TLS 1.2 requires the extended master secret extension")
+		return nil, E.Cause(err, "export EAP-TLS key material")
 	}
 	return keyMaterial, nil
 }

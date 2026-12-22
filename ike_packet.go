@@ -23,7 +23,7 @@ func outboundIPAddresses(packet []byte) (netip.Addr, netip.Addr) {
 
 func compileTrafficSelectors(selectors []trafficSelector) []addressRange {
 	return common.Map(common.Filter(selectors, func(selector trafficSelector) bool {
-		return selector.ipProtocolID == 0 && selector.startPort == 0 && selector.endPort == ^uint16(0)
+		return selector.ipProtocolID == 0
 	}), func(selector trafficSelector) addressRange {
 		start, _ := netip.AddrFromSlice(selector.startAddress)
 		end, _ := netip.AddrFromSlice(selector.endAddress)

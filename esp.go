@@ -177,9 +177,6 @@ func (a *espSA) open(buffer *buf.Buffer) (bool, error) {
 		return false, E.New("truncated ESP packet")
 	}
 	sequence := binary.BigEndian.Uint32(packet[4:8])
-	if sequence == 0 {
-		return false, E.New("invalid ESP sequence: 0")
-	}
 	a.inboundAccess.Lock()
 	defer a.inboundAccess.Unlock()
 	highest := a.inboundHighest.Load()
@@ -224,18 +221,10 @@ func (a *espSA) open(buffer *buf.Buffer) (bool, error) {
 	if innerLength <= 0 {
 		return false, E.New("invalid ESP padding length: ", paddingLength)
 	}
-	for i := range paddingLength {
-		if plaintext[innerLength+i] != byte(i+1) {
-			return false, E.New("invalid ESP padding")
-		}
-	}
 	innerPacket := plaintext[:innerLength]
 	trimmedLength := header.IPPacketLength(innerPacket)
 	if trimmedLength == 0 {
 		return false, E.New("invalid inner IP packet")
-	}
-	if plaintext[len(plaintext)-1] != header.IPEncapsulationProtocol(innerPacket) {
-		return false, E.New("invalid ESP next header: ", plaintext[len(plaintext)-1])
 	}
 	advancedHighest := sequence > highest
 	if advancedHighest {

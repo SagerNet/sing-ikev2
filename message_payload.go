@@ -1,7 +1,9 @@
 package ikev2
 
 import (
+	"bytes"
 	"encoding/binary"
+	"slices"
 
 	E "github.com/sagernet/sing/common/exceptions"
 )
@@ -78,15 +80,11 @@ func (payload *keyExchangePayload) marshalPayloadBody() []byte {
 }
 
 func parseKeyExchangePayload(data []byte) (*keyExchangePayload, error) {
-	if len(data) < 5 {
+	if len(data) < 4 {
 		return nil, E.New("truncated key exchange payload")
 	}
-	diffieHellmanGroup := binary.BigEndian.Uint16(data[0:2])
-	if diffieHellmanGroup == 0 {
-		return nil, E.New("zero key exchange group")
-	}
 	return &keyExchangePayload{
-		diffieHellmanGroup: diffieHellmanGroup,
+		diffieHellmanGroup: binary.BigEndian.Uint16(data[0:2]),
 		keyExchangeData:    append([]byte(nil), data[4:]...),
 	}, nil
 }
@@ -97,13 +95,6 @@ func (*noncePayload) payloadType() payloadType {
 
 func (payload *noncePayload) marshalPayloadBody() []byte {
 	return payload.nonce
-}
-
-func parseNoncePayload(data []byte) (*noncePayload, error) {
-	if len(data) < 16 || len(data) > 256 {
-		return nil, E.New("invalid nonce length: ", len(data))
-	}
-	return &noncePayload{nonce: append([]byte(nil), data...)}, nil
 }
 
 func (*notifyPayload) payloadType() payloadType {
@@ -125,73 +116,20 @@ func parseNotifyPayload(data []byte) (*notifyPayload, error) {
 	if spiSize > len(data)-4 {
 		return nil, E.New("notification SPI exceeds payload length")
 	}
-	notificationValue := notificationType(binary.BigEndian.Uint16(data[2:4]))
 	protocolValue := protocolID(data[0])
 	if spiSize == 0 {
 		protocolValue = protocolIDNone
 	}
-	notificationData := data[4+spiSize:]
-	err := validateNotifyData(notificationValue, notificationData)
-	if err != nil {
-		return nil, err
-	}
 	return &notifyPayload{
 		protocolID:       protocolValue,
-		notificationType: notificationValue,
+		notificationType: notificationType(binary.BigEndian.Uint16(data[2:4])),
 		spi:              append([]byte(nil), data[4:4+spiSize]...),
-		data:             append([]byte(nil), notificationData...),
+		data:             append([]byte(nil), data[4+spiSize:]...),
 	}, nil
 }
 
 func (t notificationType) isError() bool {
 	return t < 16384
-}
-
-func validateNotifyData(notificationValue notificationType, data []byte) error {
-	validLength := true
-	switch notificationValue {
-	case notificationTypeUnsupportedCriticalPayload:
-		validLength = len(data) == 1
-	case notificationTypeInvalidKEPayload:
-		validLength = len(data) == 2
-	case notificationTypeNATDetectionSourceIP, notificationTypeNATDetectionDestinationIP:
-		validLength = len(data) == 20
-	case notificationTypeCookie:
-		validLength = len(data) >= 1 && len(data) <= 64
-	case notificationTypeCookie2:
-		validLength = len(data) >= 8 && len(data) <= 64
-	case notificationTypeAdditionalIPv4Address:
-		validLength = len(data) == 4
-	case notificationTypeAdditionalIPv6Address:
-		validLength = len(data) == 16
-	case notificationTypeSignatureHashAlgorithms:
-		validLength = len(data)%2 == 0
-	case notificationTypeInvalidSyntax,
-		notificationTypeNoProposalChosen,
-		notificationTypeAuthenticationFailed,
-		notificationTypeNoAdditionalSAs,
-		notificationTypeInternalAddressFailure,
-		notificationTypeFailedCPRequired,
-		notificationTypeTrafficSelectorsUnacceptable,
-		notificationTypeUnacceptableAddresses,
-		notificationTypeTemporaryFailure,
-		notificationTypeChildSANotFound,
-		notificationTypeStateNotFound,
-		notificationTypeInitialContact,
-		notificationTypeUseTransportMode,
-		notificationTypeRekeySA,
-		notificationTypeMOBIKESupported,
-		notificationTypeNoAdditionalAddresses,
-		notificationTypeUpdateSAAddresses,
-		notificationTypeNoNATsAllowed,
-		notificationTypeIKEv2FragmentationSupported,
-		notificationTypeIntermediateExchangeSupported:
-		validLength = len(data) == 0
-	}
-	if !validLength {
-		return E.New("invalid notification data length ", len(data), " for type ", uint16(notificationValue))
-	}
-	return nil
 }
 
 func (*vendorIDPayload) payloadType() payloadType {
@@ -215,39 +153,12 @@ func parseIdentificationPayload(kind payloadType, data []byte) (*identificationP
 	if len(data) < 4 {
 		return nil, E.New("truncated identification payload")
 	}
-	identificationValue := identificationType(data[0])
-	identificationData := append([]byte(nil), data[4:]...)
-	validationError := validateIdentification(identificationValue, identificationData)
-	if validationError != nil {
-		return nil, validationError
-	}
 	return &identificationPayload{
 		kind:               kind,
-		identificationType: identificationValue,
+		identificationType: identificationType(data[0]),
 		reserved:           [3]byte{data[1], data[2], data[3]},
-		data:               identificationData,
+		data:               append([]byte(nil), data[4:]...),
 	}, nil
-}
-
-func validateIdentification(identificationValue identificationType, data []byte) error {
-	if identificationValue == 0 {
-		return E.New("zero identification type")
-	}
-	switch identificationValue {
-	case identificationTypeIPv4Address:
-		if len(data) != 4 {
-			return E.New("invalid IPv4 identification length: ", len(data))
-		}
-	case identificationTypeIPv6Address:
-		if len(data) != 16 {
-			return E.New("invalid IPv6 identification length: ", len(data))
-		}
-	case identificationTypeNull:
-		if len(data) != 0 {
-			return E.New("ID_NULL has identification data")
-		}
-	}
-	return nil
 }
 
 func (*authenticationPayload) payloadType() payloadType {
@@ -259,15 +170,11 @@ func (payload *authenticationPayload) marshalPayloadBody() []byte {
 }
 
 func parseAuthenticationPayload(data []byte) (*authenticationPayload, error) {
-	if len(data) < 5 {
+	if len(data) < 4 {
 		return nil, E.New("truncated authentication payload")
 	}
-	method := authenticationMethod(data[0])
-	if method == 0 {
-		return nil, E.New("zero authentication method")
-	}
 	return &authenticationPayload{
-		method:             method,
+		method:             authenticationMethod(data[0]),
 		authenticationData: append([]byte(nil), data[4:]...),
 	}, nil
 }
@@ -281,15 +188,11 @@ func (payload *certificatePayload) marshalPayloadBody() []byte {
 }
 
 func parseCertificatePayload(data []byte) (*certificatePayload, error) {
-	if len(data) < 2 {
+	if len(data) < 1 {
 		return nil, E.New("truncated certificate payload")
 	}
-	encoding := certificateEncoding(data[0])
-	if encoding == 0 {
-		return nil, E.New("zero certificate encoding")
-	}
 	return &certificatePayload{
-		encoding:        encoding,
+		encoding:        certificateEncoding(data[0]),
 		certificateData: append([]byte(nil), data[1:]...),
 	}, nil
 }
@@ -306,17 +209,9 @@ func parseCertificateRequestPayload(data []byte) (*certificateRequestPayload, er
 	if len(data) < 1 {
 		return nil, E.New("truncated certificate request payload")
 	}
-	encoding := certificateEncoding(data[0])
-	if encoding == 0 {
-		return nil, E.New("zero certificate request encoding")
-	}
-	certificationAuthorities := append([]byte(nil), data[1:]...)
-	if (encoding == certificateEncodingX509Signature || encoding == certificateEncodingOCSPContent) && len(certificationAuthorities)%20 != 0 {
-		return nil, E.New("certificate request hash list length is not a multiple of 20: ", len(certificationAuthorities))
-	}
 	return &certificateRequestPayload{
-		encoding:                 encoding,
-		certificationAuthorities: certificationAuthorities,
+		encoding:                 certificateEncoding(data[0]),
+		certificationAuthorities: append([]byte(nil), data[1:]...),
 	}, nil
 }
 
@@ -398,30 +293,14 @@ func parseDeletePayload(data []byte) (*deletePayload, error) {
 	if len(data) < 4 {
 		return nil, E.New("truncated delete payload")
 	}
-	protocolValue := protocolID(data[0])
 	spiSize := int(data[1])
-	spiCount := int(binary.BigEndian.Uint16(data[2:4]))
-	switch protocolValue {
-	case protocolIDIKE:
-		if spiSize != 0 || spiCount != 0 {
-			return nil, E.New("IKE delete payload has non-zero SPI size or count")
-		}
-	case protocolIDAH, protocolIDESP:
-		if spiSize != 4 || spiCount == 0 {
-			return nil, E.New("AH/ESP delete payload has invalid SPI size or count")
-		}
-	default:
-		return nil, E.New("invalid delete protocol ID: ", uint8(protocolValue))
+	spiLength := spiSize * int(binary.BigEndian.Uint16(data[2:4]))
+	if spiLength > len(data)-4 {
+		return nil, E.New("truncated delete payload: declared ", spiLength, ", remaining ", len(data)-4)
 	}
-	expectedLength := 4 + spiSize*spiCount
-	if expectedLength != len(data) {
-		return nil, E.New("delete payload length mismatch: expected ", expectedLength, ", actual ", len(data))
+	payload := &deletePayload{protocolID: protocolID(data[0])}
+	if spiLength != 0 {
+		payload.spis = slices.Collect(slices.Chunk(bytes.Clone(data[4:4+spiLength]), spiSize))
 	}
-	spis := make([][]byte, spiCount)
-	offset := 4
-	for spiIndex := range spiCount {
-		spis[spiIndex] = append([]byte(nil), data[offset:offset+spiSize]...)
-		offset += spiSize
-	}
-	return &deletePayload{protocolID: protocolValue, spis: spis}, nil
+	return payload, nil
 }

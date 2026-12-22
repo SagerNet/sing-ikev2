@@ -31,9 +31,6 @@ func loadEAPMSCHAPv2ClientCredentials(username string, password string) (*eapMSC
 	if !utf8.ValidString(username) {
 		return nil, E.New("EAP-MSCHAPv2 username is not valid UTF-8")
 	}
-	if len(username) > eapMaximumIdentityLength {
-		return nil, E.New("EAP-MSCHAPv2 username exceeds 256 bytes")
-	}
 	passwordHash, err := eapMSCHAPv2NTPasswordHash(password)
 	if err != nil {
 		return nil, E.Cause(err, "hash EAP-MSCHAPv2 password")
@@ -53,7 +50,6 @@ type eapMSCHAPv2Client struct {
 	username              []byte
 	passwordHash          [16]byte
 	state                 eapMSCHAPv2ClientState
-	identifier            uint8
 	authenticatorResponse [eapMSCHAPv2AuthenticatorLength]byte
 	msk                   [64]byte
 }
@@ -63,7 +59,7 @@ func (c *eapMSCHAPv2Client) process(request *eapPacket) (*eapPacket, bool, error
 		return nil, false, E.New("EAP-MSCHAPv2 client exchange is finished")
 	}
 	if request.code == eapCodeSuccess {
-		if c.state != eapMSCHAPv2ClientStateExpectResult || request.identifier != c.identifier {
+		if c.state != eapMSCHAPv2ClientStateExpectResult {
 			return nil, false, E.New("unexpected EAP success")
 		}
 		c.state = eapMSCHAPv2ClientStateComplete
@@ -138,7 +134,6 @@ func (c *eapMSCHAPv2Client) processSuccessRequest(request *eapPacket) (*eapPacke
 		identifier: request.identifier,
 		body:       &eapMSCHAPv2Acknowledgement{result: eapMSCHAPv2OpcodeSuccess},
 	}).toEAPPacket()
-	c.identifier = request.identifier
 	c.state = eapMSCHAPv2ClientStateExpectResult
 	return response, false, nil
 }

@@ -159,10 +159,7 @@ func (c *serverConfiguration) buildReply(requested requestedConfiguration, addre
 	return &configurationPayload{configurationType: configurationTypeReply, attributes: attributes}
 }
 
-func inspectConfigurationRequest(payload *configurationPayload) (requestedConfiguration, error) {
-	if payload.configurationType != configurationTypeRequest {
-		return requestedConfiguration{}, E.New("configuration payload is not a request")
-	}
+func inspectConfigurationRequest(payload *configurationPayload) requestedConfiguration {
 	var requested requestedConfiguration
 	for _, attribute := range payload.attributes {
 		switch attribute.attributeType {
@@ -180,7 +177,7 @@ func inspectConfigurationRequest(payload *configurationPayload) (requestedConfig
 			requested.dnsDomain = true
 		}
 	}
-	return requested, nil
+	return requested
 }
 
 func buildConfigurationRequest() *configurationPayload {
@@ -197,9 +194,6 @@ func buildConfigurationRequest() *configurationPayload {
 }
 
 func parseConfigurationReply(reply *configurationPayload, responderSelectors []trafficSelector) (TunnelConfiguration, error) {
-	if reply.configurationType != configurationTypeReply {
-		return TunnelConfiguration{}, E.New("configuration payload is not a reply")
-	}
 	var (
 		configuration  TunnelConfiguration
 		ipv4Addresses  []netip.Addr
@@ -229,16 +223,16 @@ func parseConfigurationReply(reply *configurationPayload, responderSelectors []t
 				ipv4PrefixBits = prefixBits
 			}
 		case configurationAttributeTypeInternalIPv6Address:
-			if len(value) != 17 {
+			if len(value) < 16 {
 				continue
 			}
 			address := netip.AddrFrom16([16]byte(value[:16]))
 			if address.IsUnspecified() || address.Is4In6() {
 				continue
 			}
-			prefixBits := int(value[16])
-			if prefixBits == 0 || prefixBits > 128 {
-				prefixBits = 128
+			prefixBits := 128
+			if len(value) > 16 && value[16] > 0 && value[16] < 128 {
+				prefixBits = int(value[16])
 			}
 			configuration.Addresses = append(configuration.Addresses, netip.PrefixFrom(address, prefixBits))
 		case configurationAttributeTypeInternalIPv4DNS:

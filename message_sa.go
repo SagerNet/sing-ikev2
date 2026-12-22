@@ -68,9 +68,6 @@ func (payload *securityAssociationPayload) marshalPayloadBody() []byte {
 }
 
 func parseSecurityAssociationPayload(data []byte) (*securityAssociationPayload, error) {
-	if len(data) == 0 {
-		return nil, E.New("security association has no proposals")
-	}
 	proposals := make([]proposal, 0, 1)
 	remainingProposals := data
 	for len(remainingProposals) != 0 {
@@ -84,52 +81,32 @@ func parseSecurityAssociationPayload(data []byte) (*securityAssociationPayload, 
 		if proposalLength > len(remainingProposals) {
 			return nil, E.New("truncated proposal: declared ", proposalLength, ", remaining ", len(remainingProposals))
 		}
-		lastMarker := remainingProposals[0]
-		expectedLastMarker := byte(0)
-		if proposalLength < len(remainingProposals) {
-			expectedLastMarker = 2
-		}
-		if lastMarker != expectedLastMarker {
-			return nil, E.New("invalid proposal last marker: ", lastMarker, ", expected ", expectedLastMarker)
-		}
 		spiSize := int(remainingProposals[6])
 		if 8+spiSize > proposalLength {
 			return nil, E.New("proposal SPI exceeds proposal length")
 		}
+		proposalData := remainingProposals[:proposalLength]
+		remainingProposals = remainingProposals[proposalLength:]
 		proposalValue := proposal{
-			number:     remainingProposals[4],
-			protocolID: protocolID(remainingProposals[5]),
-			spi:        append([]byte(nil), remainingProposals[8:8+spiSize]...),
+			number:     proposalData[4],
+			protocolID: protocolID(proposalData[5]),
+			spi:        append([]byte(nil), proposalData[8:8+spiSize]...),
 		}
-		if proposalValue.number == 0 {
-			return nil, E.New("proposal number is zero")
+		if !proposalSPIValid(proposalValue.protocolID, proposalValue.spi) {
+			continue
 		}
-		spiValidationError := validateProposalSPI(proposalValue.protocolID, proposalValue.spi)
-		if spiValidationError != nil {
-			return nil, spiValidationError
-		}
-		declaredTransformCount := int(remainingProposals[7])
-		if declaredTransformCount == 0 {
-			return nil, E.New("proposal has no transforms")
-		}
-		transformData := remainingProposals[8+spiSize : proposalLength]
-		transforms, parseError := parseTransforms(transformData, declaredTransformCount)
+		transforms, parseError := parseTransforms(proposalData[8+spiSize:])
 		if parseError != nil {
 			return nil, E.Cause(parseError, "parse proposal ", proposalValue.number)
 		}
 		proposalValue.transforms = transforms
 		proposals = append(proposals, proposalValue)
-		remainingProposals = remainingProposals[proposalLength:]
-	}
-	validationError := validateProposalNumbers(proposals, false)
-	if validationError != nil {
-		return nil, validationError
 	}
 	return &securityAssociationPayload{proposals: proposals}, nil
 }
 
-func parseTransforms(data []byte, declaredCount int) ([]transform, error) {
-	transforms := make([]transform, 0, declaredCount)
+func parseTransforms(data []byte) ([]transform, error) {
+	transforms := make([]transform, 0, 8)
 	remainingTransforms := data
 	for len(remainingTransforms) != 0 {
 		if len(remainingTransforms) < 8 {
@@ -142,14 +119,6 @@ func parseTransforms(data []byte, declaredCount int) ([]transform, error) {
 		if transformLength > len(remainingTransforms) {
 			return nil, E.New("truncated transform: declared ", transformLength, ", remaining ", len(remainingTransforms))
 		}
-		lastMarker := remainingTransforms[0]
-		expectedLastMarker := byte(0)
-		if transformLength < len(remainingTransforms) {
-			expectedLastMarker = 3
-		}
-		if lastMarker != expectedLastMarker {
-			return nil, E.New("invalid transform last marker: ", lastMarker, ", expected ", expectedLastMarker)
-		}
 		attributes, parseError := parseTransformAttributes(remainingTransforms[8:transformLength])
 		if parseError != nil {
 			return nil, parseError
@@ -161,15 +130,11 @@ func parseTransforms(data []byte, declaredCount int) ([]transform, error) {
 		})
 		remainingTransforms = remainingTransforms[transformLength:]
 	}
-	if len(transforms) != declaredCount {
-		return nil, E.New("transform count mismatch: declared ", declaredCount, ", parsed ", len(transforms))
-	}
 	return transforms, nil
 }
 
 func parseTransformAttributes(data []byte) ([]transformAttribute, error) {
 	attributes := make([]transformAttribute, 0, 1)
-	seenAttributeTypes := make(map[transformAttributeType]struct{})
 	remainingAttributes := data
 	for len(remainingAttributes) != 0 {
 		if len(remainingAttributes) < 4 {
@@ -177,10 +142,6 @@ func parseTransformAttributes(data []byte) ([]transformAttribute, error) {
 		}
 		attributeField := binary.BigEndian.Uint16(remainingAttributes[0:2])
 		attributeType := transformAttributeType(attributeField & 0x7fff)
-		if _, loaded := seenAttributeTypes[attributeType]; loaded {
-			return nil, E.New("duplicate transform attribute type: ", uint16(attributeType))
-		}
-		seenAttributeTypes[attributeType] = struct{}{}
 		if attributeField&0x8000 != 0 {
 			attributes = append(attributes, transformAttribute{
 				attributeType: attributeType,
@@ -189,9 +150,6 @@ func parseTransformAttributes(data []byte) ([]transformAttribute, error) {
 			})
 			remainingAttributes = remainingAttributes[4:]
 			continue
-		}
-		if attributeType == transformAttributeTypeKeyLength {
-			return nil, E.New("key length transform attribute uses TLV format")
 		}
 		attributeLength := int(binary.BigEndian.Uint16(remainingAttributes[2:4]))
 		if attributeLength > len(remainingAttributes)-4 {
@@ -206,38 +164,13 @@ func parseTransformAttributes(data []byte) ([]transformAttribute, error) {
 	return attributes, nil
 }
 
-func validateProposalSPI(proposalProtocol protocolID, spi []byte) error {
+func proposalSPIValid(proposalProtocol protocolID, spi []byte) bool {
 	switch proposalProtocol {
 	case protocolIDIKE:
-		if len(spi) != 0 && len(spi) != 8 {
-			return E.New("IKE proposal SPI length is not 0 or 8: ", len(spi))
-		}
+		return len(spi) == 0 || len(spi) == 8
 	case protocolIDAH, protocolIDESP:
-		if len(spi) != 4 {
-			return E.New("AH/ESP proposal SPI length is not 4: ", len(spi))
-		}
+		return len(spi) == 4
 	default:
-		return E.New("invalid proposal protocol ID: ", uint8(proposalProtocol))
+		return false
 	}
-	return nil
-}
-
-func validateProposalNumbers(proposals []proposal, offered bool) error {
-	if len(proposals) == 0 || len(proposals) > int(^uint8(0)) {
-		return E.New("invalid security association proposal count: ", len(proposals))
-	}
-	for proposalIndex := range proposals {
-		proposalNumber := proposals[proposalIndex].number
-		if proposalNumber == 0 {
-			return E.New("proposal number is zero")
-		}
-		if !offered && len(proposals) == 1 {
-			return nil
-		}
-		expectedNumber := proposalIndex + 1
-		if int(proposalNumber) != expectedNumber {
-			return E.New("non-consecutive proposal number: ", proposalNumber, ", expected ", expectedNumber)
-		}
-	}
-	return nil
 }

@@ -85,8 +85,9 @@ func protectIKEMessage(skCipher *ikeSKCipher, header ikeHeader, firstPayload pay
 	return packets, nil
 }
 
-func openIKEEnvelope(skCipher *ikeSKCipher, packet []byte, header ikeHeader, fragmentation bool) (ikeEnvelope, error) {
+func openIKEEnvelope(skCipher *ikeSKCipher, packet []byte, header ikeHeader) (ikeEnvelope, error) {
 	var envelope ikeEnvelope
+	packet = packet[:header.length]
 	if len(packet) < ikeEncryptedHeaderLength || int(binary.BigEndian.Uint16(packet[ikeHeaderLength+2:])) != len(packet)-ikeHeaderLength {
 		return envelope, E.New("invalid IKE encrypted payload length")
 	}
@@ -95,17 +96,12 @@ func openIKEEnvelope(skCipher *ikeSKCipher, packet []byte, header ikeHeader, fra
 	switch header.nextPayload {
 	case payloadTypeEncrypted:
 	case payloadTypeEncryptedFragment:
-		if !fragmentation {
-			return envelope, E.New("received IKE fragment without negotiated fragmentation")
-		}
 		if len(packet) < ikeEncryptedFragmentHeaderLength {
 			return envelope, E.New("truncated IKE fragment")
 		}
 		envelope.fragmentNumber = binary.BigEndian.Uint16(packet[ikeHeaderLength+4:])
 		envelope.totalFragments = binary.BigEndian.Uint16(packet[ikeHeaderLength+6:])
-		if envelope.fragmentNumber == 0 || envelope.fragmentNumber > envelope.totalFragments ||
-			envelope.totalFragments > ikeFragmentCountLimit ||
-			(envelope.fragmentNumber == 1) != (envelope.firstPayload != payloadTypeNone) {
+		if envelope.fragmentNumber == 0 || envelope.fragmentNumber > envelope.totalFragments || envelope.totalFragments > ikeFragmentCountLimit {
 			return envelope, E.New("invalid IKE fragment numbering: ", envelope.fragmentNumber, "/", envelope.totalFragments)
 		}
 		prefixLength = ikeEncryptedFragmentHeaderLength

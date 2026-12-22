@@ -127,10 +127,6 @@ func numberProposals(templates []proposal, spi []byte) []proposal {
 }
 
 func (p *proposalPolicy) selectIKE(offered []proposal, peerKeyExchange transformID, additionalKeyExchange bool, spi uint64) (ikeProposalSelection, error) {
-	err := validateProposalNumbers(offered, true)
-	if err != nil {
-		return ikeProposalSelection{}, err
-	}
 	peerProposal, transforms, err := selectProposalWithKeyExchange(p.ike, offered, peerKeyExchange, proposalConstraint{noAdditional: !additionalKeyExchange})
 	if err != nil {
 		return ikeProposalSelection{}, err
@@ -149,34 +145,22 @@ func (p *proposalPolicy) selectIKE(offered []proposal, peerKeyExchange transform
 }
 
 func (p *proposalPolicy) selectESP(offered []proposal, peerKeyExchange transformID, spi uint32) (childProposalSelection, error) {
-	err := validateProposalNumbers(offered, true)
-	if err != nil {
-		return childProposalSelection{}, err
-	}
 	peerProposal, transforms, err := selectProposalWithKeyExchange(p.esp, offered, peerKeyExchange, proposalConstraint{})
 	if err != nil {
 		return childProposalSelection{}, err
 	}
-	return newChildProposalSelection(peerProposal, transforms, spi)
+	return newChildProposalSelection(peerProposal, transforms, spi), nil
 }
 
 func (p *proposalPolicy) selectInitialESP(offered []proposal, spi uint32) (childProposalSelection, error) {
-	err := validateProposalNumbers(offered, true)
-	if err != nil {
-		return childProposalSelection{}, err
-	}
 	peerProposal, transforms, found := selectProposal(p.esp, offered, proposalConstraint{skipKeyExchange: true})
 	if !found {
 		return childProposalSelection{}, E.New("no acceptable proposal, received: ", formatProposals(offered))
 	}
-	return newChildProposalSelection(peerProposal, transforms, spi)
+	return newChildProposalSelection(peerProposal, transforms, spi), nil
 }
 
-func newChildProposalSelection(peerProposal proposal, transforms []transform, spi uint32) (childProposalSelection, error) {
-	peerSPI := binary.BigEndian.Uint32(peerProposal.spi)
-	if peerSPI == 0 {
-		return childProposalSelection{}, E.New("selected ESP proposal has a zero SPI")
-	}
+func newChildProposalSelection(peerProposal proposal, transforms []transform, spi uint32) childProposalSelection {
 	return childProposalSelection{
 		proposal: proposal{
 			number:     peerProposal.number,
@@ -184,9 +168,9 @@ func newChildProposalSelection(peerProposal proposal, transforms []transform, sp
 			spi:        binary.BigEndian.AppendUint32(nil, spi),
 			transforms: transforms,
 		},
-		peerSPI: peerSPI,
+		peerSPI: binary.BigEndian.Uint32(peerProposal.spi),
 		suite:   childCryptoSuiteFromTransforms(transforms),
-	}, nil
+	}
 }
 
 func offeredKeyExchange(offered []proposal, preferred transformID) transformID {

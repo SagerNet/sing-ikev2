@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/netip"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -109,60 +108,31 @@ func TestClientEAPTLSToStrongSwanServer(t *testing.T) {
 	strongSwanServer.assertSignatureHashAlgorithms(t, captureStats)
 }
 
-func TestStrongSwanEAPTLSWithoutExtendedMasterSecretRejected(t *testing.T) {
+func TestStrongSwanEAPTLSWithoutExtendedMasterSecretClientToServer(t *testing.T) {
 	t.Parallel()
 	requireStrongSwanInterop(t)
 	testPKI := generateStrongSwanTestPKI(t, strongSwanTestPKISpec{})
-	serverContext, cancelServer := context.WithTimeout(context.Background(), 60*time.Second)
-	t.Cleanup(cancelServer)
-	transport := listenServerTransport(t)
-	server, err := ikev2.NewServer(ikev2.ServerOptions{
-		Context:     serverContext,
-		LocalID:     "server.test",
-		Certificate: testPKI.serverCertificateChainPEM,
-		Key:         testPKI.serverPrivateKeyPEM,
-		Authentication: ikev2.ServerAuthenticationOptions{
-			EAPTLS: &ikev2.ServerEAPTLSOptions{ClientCertificateAuthority: testPKI.rootCertificatePEM},
+	clientAddress := netip.MustParseAddr("10.147.0.2")
+	serverAddress := netip.MustParseAddr("10.147.0.1")
+	strongSwanClient := exerciseStrongSwanAuthenticatedTunnel(t,
+		ikev2.ServerOptions{
+			Certificate: testPKI.serverCertificateChainPEM,
+			Key:         testPKI.serverPrivateKeyPEM,
+			Authentication: ikev2.ServerAuthenticationOptions{
+				EAPTLS: &ikev2.ServerEAPTLSOptions{ClientCertificateAuthority: testPKI.rootCertificatePEM},
+			},
 		},
-		AddressPools:     []netip.Prefix{netip.MustParsePrefix("10.147.0.2/32")},
-		Routes:           []netip.Prefix{netip.MustParsePrefix("10.147.0.1/32")},
-		Logger:           newTestLogger(t, "server"),
-		NewOutboundQueue: newTestOutboundQueue,
-	})
-	if err != nil {
-		t.Fatalf("create EAP-TLS IKEv2 server: %v", err)
-	}
-	t.Cleanup(func() {
-		closeErr := server.Close()
-		if closeErr != nil {
-			t.Errorf("close EAP-TLS IKEv2 server: %v", closeErr)
-		}
-	})
-	err = server.Start(transport)
-	if err != nil {
-		t.Fatalf("start EAP-TLS IKEv2 server: %v", err)
-	}
-	strongSwanClient := startStrongSwanContainer(t, strongSwanContainerOptions{
-		NameSuffix:   "eap-tls-legacy-client",
-		TemplateName: "eap-tls-client.conf.tmpl",
-		TemplateData: strongSwanTemplateData{
-			RemoteAddress:         "host.docker.internal",
-			RemoteTrafficSelector: "10.147.0.1/32",
+		strongSwanContainerOptions{
+			NameSuffix:   "eap-tls-legacy-client",
+			TemplateName: "eap-tls-client.conf.tmpl",
+			TemplateData: strongSwanTemplateData{
+				RemoteAddress:         "host.docker.internal",
+				RemoteTrafficSelector: serverAddress.String() + "/32",
+			},
+			PKI: &testPKI,
 		},
-		PKI: &testPKI,
-	})
-	failureOutput := strongSwanClient.initiateExpectFailure(t)
-	if !strings.Contains(failureOutput, "received EAP_FAILURE") {
-		t.Fatalf("strongSwan did not observe a terminal EAP failure:\n%s", failureOutput)
-	}
+		clientAddress,
+		serverAddress,
+	)
 	strongSwanClient.assertNegotiatedTLSVersion(t, "1.2")
-	strongSwanClient.assertNoKernelChild(t)
-	capturePath := strongSwanClient.stopCapture(t)
-	captureStats, err := readOuterCapture(capturePath)
-	if err != nil {
-		t.Fatalf("read rejected EAP-TLS packet capture: %v", err)
-	}
-	if captureStats.esp4500Packets != 0 || captureStats.rawESPPackets != 0 {
-		t.Fatalf("rejected EAP-TLS authentication emitted ESP traffic: %+v", captureStats)
-	}
 }

@@ -41,8 +41,8 @@ func loadEAPMSCHAPv2Users(users []User) (map[string][16]byte, error) {
 		if user.Username == "" || user.Password == "" {
 			return nil, E.New("user at index ", userIndex, " has an empty username or password")
 		}
-		if !utf8.ValidString(user.Username) || len(user.Username) > eapMaximumIdentityLength {
-			return nil, E.New("username ", strconv.Quote(user.Username), " is not valid UTF-8 or exceeds 256 bytes")
+		if !utf8.ValidString(user.Username) {
+			return nil, E.New("username ", strconv.Quote(user.Username), " is not valid UTF-8")
 		}
 		if _, loaded := passwordHashes[user.Username]; loaded {
 			return nil, E.New("duplicate username ", strconv.Quote(user.Username))
@@ -77,9 +77,6 @@ func (s *eapMSCHAPv2Server) process(response *eapPacket) (eapServerResult, error
 	if s.state == eapMSCHAPv2ServerStateComplete || s.state == eapMSCHAPv2ServerStateRejected {
 		return eapServerResult{}, E.New("EAP-MSCHAPv2 server exchange is finished")
 	}
-	if response.identifier != s.identifier {
-		return eapServerResult{}, E.New("unexpected EAP response identifier: ", response.identifier)
-	}
 	switch s.state {
 	case eapMSCHAPv2ServerStateExpectResponse:
 		return s.processChallengeResponse(response)
@@ -102,15 +99,9 @@ func (s *eapMSCHAPv2Server) processChallengeResponse(response *eapPacket) (eapSe
 	if acknowledgementLoaded && acknowledgement.result == eapMSCHAPv2OpcodeFailure {
 		return s.reject()
 	}
-	if mschapv2Packet.mschapv2Identifier != s.mschapv2Identifier {
-		return eapServerResult{}, E.New("unexpected MSCHAPv2 response identifier: ", mschapv2Packet.mschapv2Identifier)
-	}
 	responseBody, loaded := mschapv2Packet.body.(*eapMSCHAPv2Response)
 	if !loaded {
 		return eapServerResult{}, E.New("expected EAP-MSCHAPv2 challenge response")
-	}
-	if len(responseBody.name) == 0 || len(responseBody.name) > eapMaximumIdentityLength {
-		return eapServerResult{}, E.New("invalid EAP-MSCHAPv2 response name length")
 	}
 	challengeUsername := responseBody.name
 	domainSeparator := bytes.IndexByte(challengeUsername, '\\')

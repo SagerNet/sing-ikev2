@@ -1,7 +1,6 @@
 package ikev2
 
 import (
-	"bytes"
 	"encoding/binary"
 
 	E "github.com/sagernet/sing/common/exceptions"
@@ -42,11 +41,7 @@ func parseTrafficSelectorPayload(kind payloadType, data []byte) (*trafficSelecto
 	if len(data) < 4 {
 		return nil, E.New("truncated traffic selector payload")
 	}
-	declaredCount := int(data[0])
-	if declaredCount == 0 {
-		return nil, E.New("traffic selector count is zero")
-	}
-	selectors := make([]trafficSelector, 0, declaredCount)
+	selectors := make([]trafficSelector, 0, 2)
 	remainingSelectors := data[4:]
 	for len(remainingSelectors) != 0 {
 		if len(remainingSelectors) < 8 {
@@ -59,51 +54,32 @@ func parseTrafficSelectorPayload(kind payloadType, data []byte) (*trafficSelecto
 		if selectorLength > len(remainingSelectors) {
 			return nil, E.New("truncated traffic selector: declared ", selectorLength, ", remaining ", len(remainingSelectors))
 		}
-		selectorTypeValue := trafficSelectorType(remainingSelectors[0])
-		addressLength, lengthError := trafficSelectorAddressLength(selectorTypeValue)
-		if lengthError != nil {
-			return nil, lengthError
-		}
-		expectedLength := 8 + 2*addressLength
-		if selectorLength != expectedLength {
-			return nil, E.New("invalid traffic selector length ", selectorLength, " for type ", uint8(selectorTypeValue))
-		}
-		selectorValue := trafficSelector{
-			selectorType: selectorTypeValue,
-			ipProtocolID: remainingSelectors[1],
-			startPort:    binary.BigEndian.Uint16(remainingSelectors[4:6]),
-			endPort:      binary.BigEndian.Uint16(remainingSelectors[6:8]),
-			startAddress: append([]byte(nil), remainingSelectors[8:8+addressLength]...),
-			endAddress:   append([]byte(nil), remainingSelectors[8+addressLength:expectedLength]...),
-		}
-		if selectorValue.startPort > selectorValue.endPort && !(selectorValue.startPort == ^uint16(0) && selectorValue.endPort == 0) {
-			return nil, E.New("invalid traffic selector port range: ", selectorValue.startPort, "-", selectorValue.endPort)
-		}
-		if selectorValue.ipProtocolID == 0 && (selectorValue.startPort != 0 || selectorValue.endPort != ^uint16(0)) {
-			return nil, E.New("wildcard IP protocol does not cover the full port range")
-		}
-		if bytes.Compare(selectorValue.startAddress, selectorValue.endAddress) > 0 {
-			return nil, E.New("traffic selector start address exceeds end address")
-		}
-		selectors = append(selectors, selectorValue)
-		if len(selectors) > declaredCount {
-			return nil, E.New("more traffic selectors than declared: ", declaredCount)
-		}
+		selectorData := remainingSelectors[:selectorLength]
 		remainingSelectors = remainingSelectors[selectorLength:]
-	}
-	if len(selectors) != declaredCount {
-		return nil, E.New("traffic selector count mismatch: declared ", declaredCount, ", parsed ", len(selectors))
+		selectorTypeValue := trafficSelectorType(selectorData[0])
+		addressLength := trafficSelectorAddressLength(selectorTypeValue)
+		if addressLength == 0 || selectorLength != 8+2*addressLength {
+			continue
+		}
+		selectors = append(selectors, trafficSelector{
+			selectorType: selectorTypeValue,
+			ipProtocolID: selectorData[1],
+			startPort:    binary.BigEndian.Uint16(selectorData[4:6]),
+			endPort:      binary.BigEndian.Uint16(selectorData[6:8]),
+			startAddress: append([]byte(nil), selectorData[8:8+addressLength]...),
+			endAddress:   append([]byte(nil), selectorData[8+addressLength:]...),
+		})
 	}
 	return &trafficSelectorPayload{kind: kind, selectors: selectors}, nil
 }
 
-func trafficSelectorAddressLength(selectorTypeValue trafficSelectorType) (int, error) {
+func trafficSelectorAddressLength(selectorTypeValue trafficSelectorType) int {
 	switch selectorTypeValue {
 	case trafficSelectorTypeIPv4Range:
-		return 4, nil
+		return 4
 	case trafficSelectorTypeIPv6Range:
-		return 16, nil
+		return 16
 	default:
-		return 0, E.New("unsupported traffic selector type: ", uint8(selectorTypeValue))
+		return 0
 	}
 }

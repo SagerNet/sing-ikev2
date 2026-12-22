@@ -54,13 +54,13 @@ func parseIKEHeader(data []byte) (ikeHeader, error) {
 		return ikeHeader{}, E.New("truncated IKE header: ", len(data), " bytes")
 	}
 	declaredLength := binary.BigEndian.Uint32(data[24:28])
-	if uint64(declaredLength) != uint64(len(data)) {
-		return ikeHeader{}, E.New("IKE message length mismatch: declared ", declaredLength, ", received ", len(data))
+	if declaredLength < ikeHeaderLength || uint64(declaredLength) > uint64(len(data)) {
+		return ikeHeader{}, E.New("invalid IKE message length: declared ", declaredLength, ", received ", len(data))
 	}
 	if data[17]>>4 != 2 {
 		return ikeHeader{}, E.New("unsupported IKE major version: ", data[17]>>4)
 	}
-	header := ikeHeader{
+	return ikeHeader{
 		initiatorSPI: binary.BigEndian.Uint64(data[0:8]),
 		responderSPI: binary.BigEndian.Uint64(data[8:16]),
 		nextPayload:  payloadType(data[16]),
@@ -68,12 +68,7 @@ func parseIKEHeader(data []byte) (ikeHeader, error) {
 		flags:        data[19],
 		messageID:    binary.BigEndian.Uint32(data[20:24]),
 		length:       declaredLength,
-	}
-	validationError := validateIKEHeader(header)
-	if validationError != nil {
-		return ikeHeader{}, validationError
-	}
-	return header, nil
+	}, nil
 }
 
 func parseIKEMessage(data []byte) (*ikeMessage, error) {
@@ -81,6 +76,7 @@ func parseIKEMessage(data []byte) (*ikeMessage, error) {
 	if err != nil {
 		return nil, err
 	}
+	data = data[:header.length]
 	payloads, parseError := parsePayloads(header.nextPayload, data[ikeHeaderLength:])
 	if parseError != nil {
 		return nil, E.Cause(parseError, "parse IKE payloads")
@@ -90,30 +86,6 @@ func parseIKEMessage(data []byte) (*ikeMessage, error) {
 		payloads: payloads,
 		raw:      append([]byte(nil), data...),
 	}, nil
-}
-
-func validateIKEHeader(header ikeHeader) error {
-	if header.initiatorSPI == 0 {
-		return E.New("zero IKE initiator SPI")
-	}
-	if header.exchangeType == exchangeTypeIKESAInit {
-		if header.messageID != 0 {
-			return E.New("IKE_SA_INIT message ID is not zero: ", header.messageID)
-		}
-		if header.flags&ikeFlagResponse == 0 {
-			if header.flags&ikeFlagInitiator == 0 {
-				return E.New("IKE_SA_INIT request has responder role flag")
-			}
-			if header.responderSPI != 0 {
-				return E.New("IKE_SA_INIT request has non-zero responder SPI")
-			}
-		} else if header.flags&ikeFlagInitiator != 0 {
-			return E.New("IKE_SA_INIT response has initiator role flag")
-		}
-	} else if header.responderSPI == 0 {
-		return E.New("zero IKE responder SPI outside IKE_SA_INIT")
-	}
-	return nil
 }
 
 func marshalPayloads(payloads []payloadBody) (payloadType, []byte) {
@@ -161,9 +133,6 @@ func parsePayloads(firstPayload payloadType, data []byte) ([]payloadBody, error)
 		remaining = remaining[declaredLength:]
 		currentType = nextType
 	}
-	if len(remaining) != 0 {
-		return nil, E.New("trailing bytes after payload chain: ", len(remaining))
-	}
 	return payloads, nil
 }
 
@@ -188,8 +157,7 @@ func parsePayloadBody(currentType payloadType, data []byte) (payloadBody, bool, 
 		body, parseError := parseAuthenticationPayload(data)
 		return body, true, parseError
 	case payloadTypeNonce:
-		body, parseError := parseNoncePayload(data)
-		return body, true, parseError
+		return &noncePayload{nonce: append([]byte(nil), data...)}, true, nil
 	case payloadTypeNotify:
 		body, parseError := parseNotifyPayload(data)
 		return body, true, parseError

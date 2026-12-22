@@ -36,24 +36,13 @@ func narrowTrafficSelectors(offered *trafficSelectorPayload, policy []trafficSel
 			selected = append(selected, intersection)
 		}
 	}
-	if len(selected) == 0 {
-		return nil, E.New("traffic selectors do not intersect policy")
+	if len(compileTrafficSelectors(selected)) == 0 {
+		return nil, E.New("traffic selectors do not cover the policy for all protocols")
 	}
 	if len(selected) > int(^uint8(0)) {
 		return nil, E.New("too many narrowed traffic selectors")
 	}
 	return &trafficSelectorPayload{kind: responseKind, selectors: selected}, nil
-}
-
-func validateTrafficSelectorSelection(offered *trafficSelectorPayload, selected *trafficSelectorPayload) error {
-	for selectedIndex, selectedSelector := range selected.selectors {
-		if !slices.ContainsFunc(offered.selectors, func(offeredSelector trafficSelector) bool {
-			return trafficSelectorContains(offeredSelector, selectedSelector)
-		}) {
-			return E.New("selected traffic selector ", selectedIndex, " was not offered")
-		}
-	}
-	return nil
 }
 
 func intersectTrafficSelectors(left trafficSelector, right trafficSelector) (trafficSelector, bool) {

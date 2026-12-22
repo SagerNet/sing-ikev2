@@ -257,7 +257,7 @@ func (p *serverPeer) receiveHandshake(h *responderHandshake, packet sessionPacke
 		return responderInProgress, nil
 	}
 	if header.exchangeType == exchangeTypeIKESAInit {
-		h.receiveInit(data, packet.ref.path())
+		h.receiveInit(data[:header.length], packet.ref.path())
 		return responderInProgress, nil
 	}
 	return h.receive(data, header, packet.ref.path(), time.Now())

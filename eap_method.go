@@ -11,10 +11,7 @@ import (
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
-const (
-	eapHeaderLength          = 4
-	eapMaximumIdentityLength = 256
-)
+const eapHeaderLength = 4
 
 type eapCode uint8
 
@@ -61,38 +58,18 @@ func parseEAPPacket(packetData []byte) (*eapPacket, error) {
 		return nil, E.New("truncated EAP packet")
 	}
 	declaredLength := int(binary.BigEndian.Uint16(packetData[2:4]))
-	if declaredLength != len(packetData) {
-		return nil, E.New("EAP packet length mismatch: declared ", declaredLength, ", actual ", len(packetData))
+	if declaredLength < eapHeaderLength || declaredLength > len(packetData) {
+		return nil, E.New("invalid EAP packet length: declared ", declaredLength, ", actual ", len(packetData))
 	}
-	code := eapCode(packetData[0])
-	switch code {
-	case eapCodeRequest, eapCodeResponse:
-		if len(packetData) < 5 {
+	packet := &eapPacket{code: eapCode(packetData[0]), identifier: packetData[1]}
+	if packet.code == eapCodeRequest || packet.code == eapCodeResponse {
+		if declaredLength == eapHeaderLength {
 			return nil, E.New("EAP request/response has no type")
 		}
-		packetType := eapType(packetData[4])
-		if packetType == 0 {
-			return nil, E.New("EAP request or response has type zero")
-		}
-		return &eapPacket{
-			code:       code,
-			identifier: packetData[1],
-			packetType: packetType,
-			typeData:   append([]byte(nil), packetData[5:]...),
-		}, nil
-	case eapCodeSuccess, eapCodeFailure:
-		if len(packetData) != eapHeaderLength {
-			return nil, E.New("EAP success/failure has trailing data")
-		}
-		return &eapPacket{
-			code:       code,
-			identifier: packetData[1],
-		}, nil
-	case 0:
-		return nil, E.New("zero EAP code")
-	default:
-		return nil, E.New("unsupported EAP code: ", packetData[0])
+		packet.packetType = eapType(packetData[eapHeaderLength])
+		packet.typeData = append([]byte(nil), packetData[eapHeaderLength+1:declaredLength]...)
 	}
+	return packet, nil
 }
 
 func closeEAPMethod(method any) {
@@ -153,21 +130,12 @@ func (s *eapServer) process(response *eapPacket) (eapServerResult, error) {
 	}
 	switch s.state {
 	case eapServerStateExpectIdentity:
-		if response.identifier != s.identifier {
-			return eapServerResult{}, E.New("unexpected EAP response identifier: ", response.identifier)
-		}
 		if response.packetType != eapTypeIdentity {
 			return eapServerResult{}, E.New("expected EAP identity response, got type ", uint8(response.packetType))
-		}
-		if len(response.typeData) > eapMaximumIdentityLength {
-			return eapServerResult{}, E.New("EAP identity response exceeds limit")
 		}
 		return s.startMethod(s.constructors[0])
 	case eapServerStateMethodStarted:
 		if response.packetType == eapTypeNak {
-			if response.identifier != s.identifier {
-				return eapServerResult{}, E.New("unexpected EAP response identifier: ", response.identifier)
-			}
 			return s.processNak(response.typeData)
 		}
 		s.state = eapServerStateMethod
@@ -258,7 +226,7 @@ func (c *eapClient) process(request *eapPacket) (*eapPacket, bool, error) {
 		return c.method.process(request)
 	case eapCodeRequest:
 	default:
-		return nil, false, E.New("EAP client received a response EAP packet")
+		return nil, false, E.New("EAP client received an unexpected EAP code: ", uint8(request.code))
 	}
 	switch request.packetType {
 	case eapTypeIdentity:

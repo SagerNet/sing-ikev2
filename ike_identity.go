@@ -148,7 +148,10 @@ func buildEAPInitiatorIdentity(identity string) *identificationPayload {
 func identificationText(payload *identificationPayload) string {
 	switch payload.identificationType {
 	case identificationTypeIPv4Address, identificationTypeIPv6Address:
-		address, _ := netip.AddrFromSlice(payload.data)
+		address, loaded := netip.AddrFromSlice(payload.data)
+		if !loaded {
+			return "#" + hex.EncodeToString(payload.data)
+		}
 		return address.Unmap().String()
 	case identificationTypeFQDN, identificationTypeRFC822:
 		return string(payload.data)

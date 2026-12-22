@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 
-	"github.com/sagernet/sing/common"
 	E "github.com/sagernet/sing/common/exceptions"
 )
 
@@ -130,10 +129,7 @@ func parseEAPMSCHAPv2Packet(eapValue *eapPacket) (*eapMSCHAPv2Packet, error) {
 		code:       eapValue.code,
 		identifier: eapValue.identifier,
 	}
-	if len(eapValue.typeData) == 1 {
-		if eapValue.code != eapCodeResponse || (opcode != eapMSCHAPv2OpcodeSuccess && opcode != eapMSCHAPv2OpcodeFailure) {
-			return nil, E.New("invalid short EAP-MSCHAPv2 packet")
-		}
+	if eapValue.code == eapCodeResponse && (opcode == eapMSCHAPv2OpcodeSuccess || opcode == eapMSCHAPv2OpcodeFailure) {
 		packet.body = &eapMSCHAPv2Acknowledgement{result: opcode}
 		return packet, nil
 	}
@@ -141,10 +137,6 @@ func parseEAPMSCHAPv2Packet(eapValue *eapPacket) (*eapMSCHAPv2Packet, error) {
 		return nil, E.New("truncated EAP-MSCHAPv2 header")
 	}
 	packet.mschapv2Identifier = eapValue.typeData[1]
-	declaredLength := int(binary.BigEndian.Uint16(eapValue.typeData[2:4]))
-	if declaredLength != len(eapValue.typeData) {
-		return nil, E.New("EAP-MSCHAPv2 length mismatch: declared ", declaredLength, ", actual ", len(eapValue.typeData))
-	}
 	bodyData := eapValue.typeData[4:]
 	body, parseError := parseEAPMSCHAPv2Body(eapValue.code, opcode, bodyData)
 	if parseError != nil {
@@ -157,21 +149,15 @@ func parseEAPMSCHAPv2Packet(eapValue *eapPacket) (*eapMSCHAPv2Packet, error) {
 func parseEAPMSCHAPv2Body(code eapCode, opcode eapMSCHAPv2Opcode, bodyData []byte) (eapMSCHAPv2Body, error) {
 	switch opcode {
 	case eapMSCHAPv2OpcodeChallenge:
-		if code != eapCodeRequest || len(bodyData) < 1+eapMSCHAPv2ChallengeLength || bodyData[0] != eapMSCHAPv2ChallengeLength {
+		if code != eapCodeRequest || len(bodyData) < 1+eapMSCHAPv2ChallengeLength {
 			return nil, E.New("invalid EAP-MSCHAPv2 challenge")
 		}
 		body := &eapMSCHAPv2Challenge{}
 		copy(body.challenge[:], bodyData[1:17])
 		return body, nil
 	case eapMSCHAPv2OpcodeResponse:
-		if code != eapCodeResponse || len(bodyData) < 50 || bodyData[0] != eapMSCHAPv2ResponseLength {
+		if code != eapCodeResponse || len(bodyData) < 1+eapMSCHAPv2ResponseLength {
 			return nil, E.New("invalid EAP-MSCHAPv2 response")
-		}
-		if len(bodyData)-50 > 256 {
-			return nil, E.New("EAP-MSCHAPv2 response name is too large: ", len(bodyData)-50)
-		}
-		if !common.All(bodyData[17:25], func(it byte) bool { return it == 0 }) || bodyData[49] != 0 {
-			return nil, E.New("EAP-MSCHAPv2 response reserved fields are non-zero")
 		}
 		body := &eapMSCHAPv2Response{name: append([]byte(nil), bodyData[50:]...)}
 		copy(body.peerChallenge[:], bodyData[1:17])

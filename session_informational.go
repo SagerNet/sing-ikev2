@@ -34,6 +34,9 @@ func (s *peerSession) handleInformationalRequest(sa *ikeSA, message *ikeProtecte
 				deleteIKE = true
 			case protocolIDESP:
 				for _, encodedSPI := range body.spis {
+					if len(encodedSPI) != 4 {
+						continue
+					}
 					child := s.children.byOutboundSPI(binary.BigEndian.Uint32(encodedSPI))
 					if child == nil {
 						continue
@@ -57,12 +60,9 @@ func (s *peerSession) handleInformationalRequest(sa *ikeSA, message *ikeProtecte
 				noNATsAllowed = true
 			case notificationTypeCookie2:
 				cookie2 = body
-			case notificationTypeAdditionalIPv4Address:
+			case notificationTypeAdditionalIPv4Address, notificationTypeAdditionalIPv6Address:
 				replaceAdditional = true
-				additionalAddresses = appendUniqueAddress(additionalAddresses, netip.AddrFrom4([4]byte(body.data)))
-			case notificationTypeAdditionalIPv6Address:
-				replaceAdditional = true
-				additionalAddresses = appendUniqueAddress(additionalAddresses, netip.AddrFrom16([16]byte(body.data)).Unmap())
+				additionalAddresses = appendAdditionalAddress(additionalAddresses, body.data)
 			case notificationTypeNoAdditionalAddresses:
 				replaceAdditional = true
 				additionalAddresses = nil
@@ -123,8 +123,10 @@ func (s *peerSession) handleInformationalRequest(sa *ikeSA, message *ikeProtecte
 	}, nil
 }
 
-func appendUniqueAddress(addresses []netip.Addr, address netip.Addr) []netip.Addr {
-	if slices.Contains(addresses, address) {
+func appendAdditionalAddress(addresses []netip.Addr, data []byte) []netip.Addr {
+	address, loaded := netip.AddrFromSlice(data)
+	address = address.Unmap()
+	if !loaded || slices.Contains(addresses, address) {
 		return addresses
 	}
 	return append(addresses, address)

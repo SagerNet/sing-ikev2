@@ -96,12 +96,11 @@ func (s *Server) receiveIKE(ref pathRef, buffer *buf.Buffer) {
 		}
 		return
 	}
-	localSPI := header.initiatorSPI
-	if header.flags&ikeFlagInitiator != 0 {
-		localSPI = header.responderSPI
-	}
 	s.dispatchAccess.RLock()
-	peer := s.ikeSPIs[localSPI]
+	peer := s.ikeSPIs[header.responderSPI]
+	if peer == nil {
+		peer = s.ikeSPIs[header.initiatorSPI]
+	}
 	s.dispatchAccess.RUnlock()
 	if peer == nil {
 		buffer.Release()
